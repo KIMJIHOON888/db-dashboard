@@ -2353,6 +2353,8 @@ input, select, textarea { font-family: inherit; }
   <button class="btn-logout-side" id="btn-logout-sidebar">
     <i class="fa-solid fa-right-from-bracket"></i> 로그아웃
   </button>
+  <!-- v35.3.91 [대장 지시 2026-10-30 · 승인 2026-11-18] 저작권 문구 -->
+  <div id="ol-copyright" style="font-size:10px;color:#94a3b8;text-align:center;padding:10px 4px 0;line-height:1.5;letter-spacing:.2px">© 오너스경영연구소 · 무단 복제·배포 금지</div>
 </aside>
 
 <!-- ═══════════ 메인 콘텐츠 ═══════════ -->
@@ -12590,6 +12592,46 @@ function renderAnalysisData() {
   }
 }
 
+// v35.3.91 [대장 승인 2026-11-18] 팀 리더 판정 — 같은 팀(명단 기준) BM이 있으면 BM(이름순 첫 사람), 없으면 SM(이름순 첫 사람)
+//   대장: "곧 SM은 팀을 분리할 것이므로 BM이 있는 팀은 BM에게"
+function __isTeamLeaderV35(m, members) {
+  try {
+    if (!m || !m.name || !m.team) return false;
+    var same = (members || []).filter(function(x) { return x && x.name && x.team === m.team; });
+    var bms = same.filter(function(x) { return x.role === 'branch_manager'; }).map(function(x) { return x.name; }).sort();
+    if (bms.length) return m.name === bms[0];
+    var sms = same.filter(function(x) { return x.role === 'team_manager'; }).map(function(x) { return x.name; }).sort();
+    return sms.length ? (m.name === sms[0]) : false;
+  } catch (e) { console.warn('[v35.3.91 팀 리더]', e); return false; }
+}
+// v35.3.91: 그 팀 DB의 'SM' 쉐어 금액·건수 (연도 y). 금액=청철/실효 제외, 건수=청철 제외(실효 유지) — getShareRevenue·getShareContractCount와 같은 기준
+//   건수는 DB별 같은 달 1건(대장 다중계약 정책), 리더 본인 DB는 건수 제외(본인 계약으로 이미 1건)
+function __teamSmShareV35(leader, y) {
+  var rev = 0, cnt = 0;
+  try {
+    var recs = (window.appState && window.appState.records) || [];
+    recs.forEach(function(d) {
+      if (!d || d.isFrozen || d.is_frozen) return;
+      if (d.status !== '계약' && d.status !== '청철/실효') return;
+      if (String(d.team || '') !== String(leader.team || '')) return;
+      var isOwn = (d.member === leader.name);
+      var months = {};
+      getDBContracts(d).forEach(function(c) {
+        if (!c) return;
+        var sm = 0;
+        (c.shareList || []).forEach(function(s) { if (s && s.partner === 'SM') { var a = Number(String(s.amount == null ? 0 : s.amount).replace(/,/g, '')) || 0; if (a > 0) sm += a; } });
+        if (sm <= 0) return;
+        var p = parseDBDate(c.date || getContractDate(d) || d.date);
+        if (p.year !== y) return;
+        if (!c.isLapsed) rev += sm;
+        if (!isOwn && !(c.isLapsed && (c.lapseType || '실효') === '청철')) months[p.month] = true;
+      });
+      cnt += Object.keys(months).length;
+    });
+  } catch (e) { console.warn('[v35.3.91 SM 쉐어 집계]', e); }
+  return { rev: rev, cnt: cnt };
+}
+
 // v34.4 line 3286: renderYoYSummaryTable — 매니저 연간 총실적 순위
 function renderYoYSummaryTable() {
   var tbody = document.querySelector('#yoy-summary-table tbody');
@@ -12632,12 +12674,14 @@ function renderYoYSummaryTable() {
     thisCnt += getShareContractCount(m.name, thisY, null);
     // v35.2.84: 김지훈 결정 — 출처 팀DB의 'SM' 쉐어는 곧 SM(team_manager) 본인 몫이므로 SM 개인 매출에 합산
     //   (데이터는 partner='SM' 그대로 보존, 집계 시에만 SM 역할자에게 합산)
-    if (m.role === 'team_manager') {
-      l += getSpecialPartnerRevenue('SM', thisY - 1, null);
-      t += getSpecialPartnerRevenue('SM', thisY, null);
+    // v35.3.91 [대장 승인 2026-11-18] 'SM' 쉐어는 그 팀 리더(BM 우선, 없으면 SM) 몫 — v36.0.68과 같은 규칙
+    //   · 그 팀 DB의 'SM' 쉐어만 합산(타팀 원본 혼입 방지) · 계약별 집계(청철 제외) · 리더 본인 DB는 금액만, 건수 중복 없음
+    if (__isTeamLeaderV35(m, members)) {
+      l += __teamSmShareV35(m, thisY - 1).rev;
+      t += __teamSmShareV35(m, thisY).rev;
       // v35.2.84: 김지훈 지적 — SM 쉐어도 개인 계약건수에 합산 (매출만 더하고 건수 누락했던 것 보완)
       //   getShareContractCount는 월별 1건 정책(대장님 다중계약 기준)으로 SM 쉐어 건수 집계
-      thisCnt += getShareContractCount('SM', thisY, null);
+      thisCnt += __teamSmShareV35(m, thisY).cnt;
     }
     return { name: m.name, last: l, this: t, thisCnt: thisCnt, isSpecial: false };
   });
@@ -18603,6 +18647,7 @@ async function handleAudioUpload(kind, files) {
   var uploaded = [];
   var skipped = [];
   var firstError = null;   // v35.2.84: 첫 업로드 실패 원인 보존 (alert 표시용)
+  var __failedUploads = [];   // v35.3.92 [대장 승인 2026-11-18]: 실패한 파일 전부 기록 (일부만 실패해도 안내)
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
     // v35.2.84: 대장님 #2 — 확장자 화이트리스트 검사 (MIME 무시, 확장자만으로 판정)
@@ -18654,6 +18699,7 @@ async function handleAudioUpload(kind, files) {
       if (upErr) {
         // v35.2.84: 첫 실패 원인 보존 (alert로 명확 표시)
         if (!firstError) firstError = { file: file.name, error: upErr, path: path };
+        __failedUploads.push({ name: file.name, size: file.size, error: upErr });   // v35.3.92
         console.warn('[audio upload]', upErr, 'path:', path);
         continue;
       }
@@ -18670,6 +18716,7 @@ async function handleAudioUpload(kind, files) {
       });
     } catch (e) {
       if (!firstError) firstError = { file: file.name, error: e, path: path };
+      __failedUploads.push({ name: file.name, size: file.size, error: e });   // v35.3.92
       console.warn('[audio upload exception]', e, 'path:', path);
     }
   }
@@ -18681,6 +18728,15 @@ async function handleAudioUpload(kind, files) {
       var msg = '❌ 업로드 실패\n\n';
       msg += '파일: ' + firstError.file + '\n';
       msg += '오류: ' + (em.message || em.error || em.statusCode || JSON.stringify(em).substring(0, 200)) + '\n\n';
+      // v35.3.91 [대장 승인 2026-11-18] 서버 저장 한도 초과면 한국어로 정확히 안내 (원인: Supabase 전체/버킷 업로드 상한)
+      try {
+        var _emTxt = String(em.message || em.error || '') + ' ' + String(em.statusCode || '');
+        if (/maximum allowed size|payload too large|413/i.test(_emTxt)) {
+          var _ff = Array.prototype.filter.call(files || [], function(f){ return f && f.name === firstError.file; })[0];
+          var _mb = _ff ? (Math.round(_ff.size / 1024 / 1024 * 10) / 10) + 'MB' : '';
+          msg += '👉 서버 저장 한도를 넘는 파일입니다' + (_mb ? ' (이 파일 ' + _mb + ')' : '') + '.\n   관리자에게 "녹취 저장 한도 확인"을 요청해 주세요.\n\n';
+        }
+      } catch (_szEx) {}
       msg += '확인할 점:\n';
       msg += '1. 파일이 200MB 이하인지 (Storage 버킷 상한 확인)\n';
       msg += '2. Supabase "recordings" 버킷 + RLS 정책 설정됐는지\n';
@@ -18691,6 +18747,21 @@ async function handleAudioUpload(kind, files) {
       showToast('업로드된 파일 없음', 'warning');
     }
     return;
+  }
+  // v35.3.92 [대장 승인 2026-11-18] 여러 개 중 일부만 실패해도 조용히 넘어가지 않고 안내 (전부 실패는 위 기존 안내)
+  if (__failedUploads.length > 0) {
+    try {
+      var _pm = '⚠️ 녹취 ' + (uploaded.length + __failedUploads.length) + '개 중 ' + __failedUploads.length + '개 업로드 실패\n\n실패한 파일:\n';
+      __failedUploads.forEach(function(f) {
+        var _et = String((f.error && (f.error.message || f.error.error)) || '') + ' ' + String((f.error && f.error.statusCode) || '');
+        var _why = /maximum allowed size|payload too large|413/i.test(_et)
+          ? '서버 저장 한도 초과 (' + (Math.round((f.size || 0) / 1024 / 1024 * 10) / 10) + 'MB)'
+          : (String((f.error && (f.error.message || f.error.error)) || '알 수 없는 오류').substring(0, 80));
+        _pm += '· ' + f.name + ' — ' + _why + '\n';
+      });
+      _pm += '\n성공한 ' + uploaded.length + '개는 정상 등록됩니다. 실패한 파일은 다시 올려 주세요.';
+      alert(_pm);
+    } catch (_pfEx) { console.warn('[audio partial fail notice]', _pfEx); }
   }
   // v35.3.87: 백그라운드 업로드 — 업로드 도중 저장했거나 창이 바뀌었으면 여기서 처리 (원래 DB에 자동 연결 / 미저장분 정리)
   if (typeof window.__audioUploadRoute === 'function') {
@@ -20302,7 +20373,7 @@ async function loadMessages() {
     // RLS 정책으로 본인 관련 메시지만 자동 필터
     var { data, error } = await sb.from('messages')
       .select('*')
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })   // v35.3.91 [대장 승인]: 최신 1000건을 받도록(1000건 넘으면 최신이 잘리던 문제) → 아래에서 오래된 순으로 되돌림
       .limit(1000);
     
     if (error) {
@@ -20310,7 +20381,7 @@ async function loadMessages() {
       return [];
     }
     
-    window._allMessages = data || [];
+    window._allMessages = (data || []).slice().reverse();   // v35.3.91: 화면 순서는 기존과 같은 '오래된 순'
     console.log('[loadMessages] ' + window._allMessages.length + '건 로드 완료');
     updateMessageBadge();
     return window._allMessages;
@@ -21746,6 +21817,183 @@ async function unsubscribeNewMessages() {
 }
 window.unsubscribeNewMessages = unsubscribeNewMessages;
 
+/* ===== v35.3.93 [대장 승인 2026-11-19] 실시간 알림 보강 (제안 1·2) — 원본 함수 무수정, 감싸기 + 추가만 =====
+   제안 1) 연결 끊김 후 자동 재확인: 창이 1분 이상 가려졌다 돌아올 때 / 인터넷 재연결 때 / 1분마다 연결 상태 점검(끊겼으면)
+           → 실시간 연결 다시 열기 + 메시지 다시 불러오기(펄스점) + 팀원은 놓친 새 배정 DB(상단 '📥 새 DB N건'·NEW 배지)
+   제안 2) 관리자 화면 실시간: 팀원 '재배정 요청' → 재배정 대기함 배지 즉시 + 알림 / '가입 승인 대기' 배지는 1분마다 가벼운 개수 확인
+           (app_users는 실시간 목록에 없어 서버 변경 없이 개수만 확인 — 전화·이메일 등은 받지 않음) */
+(function(){
+  function _isAdminV(me){ return !!me && (me.role === 'team_manager' || me.role === 'branch_manager' || me.role === 'system_admin'); }
+  function _chOk(ch){ return !!ch && (ch.state === 'joined' || ch.state === 'joining'); }
+  function _parseRaw(r){ if (typeof r === 'string') { try { return JSON.parse(r); } catch(e) { return {}; } } return r || {}; }
+  function _mergeRow(row){   /* 서버 행 → appState.records 해당 항목 갱신 (openDBFromMessage와 같은 병합 방식). 캐시에 없으면 손대지 않음 */
+    try {
+      var recs = (window.appState && window.appState.records) || [];
+      var idx = recs.findIndex(function(r){ return r && String(r.id) === String(row.id); });
+      if (idx < 0) return null;
+      var prev = recs[idx];
+      var merged = Object.assign({}, row, { raw: Object.assign({}, prev.raw || {}, _parseRaw(row.raw)) });
+      var nrec = (typeof normalizeDBRecord === 'function') ? normalizeDBRecord(merged) : merged;
+      Object.keys(prev).forEach(function(k){ if (k.indexOf('__') === 0 && !(k in nrec)) nrec[k] = prev[k]; });   /* __statOnly 등 화면용 표시 보존(타팀 원본이 목록에 섞이지 않게) */
+      recs[idx] = nrec;
+      return { prev: prev, now: recs[idx] };
+    } catch(e) { console.warn('[v35.3.93 병합]', e); return null; }
+  }
+  function _isFrozenRec(d){ return !!(d && (d.is_frozen || d.isFrozen || (d.raw && d.raw.isFrozen))); }
+
+  /* ── 제안 2: 관리자 재배정 요청 실시간 ── */
+  window.__adminBadgeChannel = window.__adminBadgeChannel || null;
+  async function __subscribeAdminBadgesV35(){
+    try {
+      var me = window.currentUser;
+      if (typeof sb === 'undefined' || !sb || !_isAdminV(me) || window.isExternalPortal) return;
+      if (window.__adminBadgeChannel) { try { await sb.removeChannel(window.__adminBadgeChannel); } catch(e) {} window.__adminBadgeChannel = null; }
+      var opt = { event: 'UPDATE', schema: 'public', table: 'db_records' };
+      if (me.team) opt.filter = 'team=eq.' + me.team;   /* 진입팀/소속팀 범위만 */
+      var ch = sb.channel('admin-badges-' + me.name + '-' + Date.now())
+        .on('postgres_changes', opt, function(payload){
+          try {
+            var n = payload.new || {}; if (!n.id) return;
+            var res = _mergeRow(n); if (!res) return;
+            var raw = res.now.raw || {};
+            var isReq = _isFrozenRec(res.now) && raw.reassignRequest && !raw.frozenTo && !raw.queueDeleted;
+            if (!_isFrozenRec(res.prev) && isReq) {
+              var who = res.now.member || raw.member || '팀원', comp = res.now.company || raw.company || '(업체명 없음)';
+              if (typeof showToast === 'function') showToast('🔁 재배정 요청: [' + comp + '] · ' + who, 'info');
+              if (typeof showSystemNotification === 'function') showSystemNotification('🔁 재배정 요청', who + ' — ' + comp);
+            }
+            if (typeof updateMyReassignBadge === 'function') updateMyReassignBadge();
+          } catch(e) { console.warn('[v35.3.93 관리자 실시간]', e); }
+        })
+        .subscribe(function(status){ if (status === 'SUBSCRIBED') console.log('[v35.3.93] ✅ 관리자 배지 실시간 시작'); else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') console.warn('[v35.3.93] 관리자 배지 실시간 상태:', status); });
+      window.__adminBadgeChannel = ch;
+    } catch(e) { console.warn('[v35.3.93 관리자 구독]', e); }
+  }
+  window.__subscribeAdminBadgesV35 = __subscribeAdminBadgesV35;
+
+  /* 가입 승인 대기 개수 (loadAdminData와 같은 범위: SM=자기 팀) */
+  var _lastPending = null;
+  async function __refreshPendingBadgeV35(){
+    try {
+      var me = window.currentUser;
+      if (typeof sb === 'undefined' || !sb || !_isAdminV(me)) return;
+      var q = sb.from('app_users').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+      if (me.role === 'team_manager') q = q.eq('team', me.team);
+      var r = await q; if (r.error || typeof r.count !== 'number') return;
+      var b = document.getElementById('my-pending-badge');
+      if (b) { if (r.count > 0) { b.style.display = 'inline'; b.innerText = r.count; } else { b.style.display = 'none'; } }
+      if (_lastPending !== null && r.count > _lastPending) {
+        if (typeof showToast === 'function') showToast('🙋 가입 승인 대기 ' + r.count + '명 — [팀원 관리]에서 확인', 'info');
+        if (typeof showSystemNotification === 'function') showSystemNotification('🙋 가입 승인 대기', r.count + '명이 승인을 기다리고 있습니다.');
+      }
+      _lastPending = r.count;
+    } catch(e) { console.warn('[v35.3.93 가입 대기]', e); }
+  }
+  window.__refreshPendingBadgeV35 = __refreshPendingBadgeV35;
+
+  /* 관리자: 동결(재배정 대기) 행만 가볍게 다시 받아 배지 맞추기 */
+  async function __refreshFrozenForAdminV35(){
+    try {
+      var me = window.currentUser; if (!_isAdminV(me)) return;
+      var q = sb.from('db_records').select('*').eq('is_frozen', true);
+      if (me.team) q = q.eq('team', me.team);
+      var r = await q; if (r.error) return;
+      var got = {}; (r.data || []).forEach(function(row){ got[String(row.id)] = true; _mergeRow(row); });
+      var stale = ((window.appState && window.appState.records) || []).filter(function(d){ return _isFrozenRec(d) && !got[String(d.id)] && (!me.team || d.team === me.team); }).map(function(d){ return d.id; });
+      if (stale.length) { var r2 = await sb.from('db_records').select('*').in('id', stale.slice(0, 200)); if (!r2.error) (r2.data || []).forEach(_mergeRow); }
+      if (typeof updateMyReassignBadge === 'function') updateMyReassignBadge();
+    } catch(e) { console.warn('[v35.3.93 동결 재확인]', e); }
+  }
+
+  /* ── 제안 1: 놓친 알림 다시 확인 ── */
+  var _busy = false, _lastRun = 0, _hiddenAt = 0;
+  async function __catchUpV35(reason){
+    var me = window.currentUser;
+    if (!me || typeof sb === 'undefined' || !sb || window.isExternalPortal) return;
+    if (_busy || (Date.now() - _lastRun) < 30000) return;   /* 30초 안 중복 실행 방지 */
+    _busy = true; _lastRun = Date.now();
+    try {
+      console.log('[v35.3.93] 놓친 알림 다시 확인 — 이유:', reason);
+      if (typeof ensureValidSession === 'function') await ensureValidSession();
+      var admin = _isAdminV(me);
+      /* 1) 끊긴 실시간 연결 다시 열기 */
+      if (!_chOk(window._messagesChannel) && typeof subscribeToNewMessages === 'function') await subscribeToNewMessages();
+      if (!admin && !_chOk(window._dbAssignmentChannel) && typeof subscribeToNewDBAssignments === 'function') await subscribeToNewDBAssignments();
+      if (admin && !_chOk(window.__adminBadgeChannel)) await __subscribeAdminBadgesV35();
+      /* 2) 메시지 다시 불러오기 → 펄스점·대화목록 */
+      if (typeof loadMessages === 'function') {
+        await loadMessages();
+        try { if (typeof renderMsgContacts === 'function') renderMsgContacts(); } catch(e) {}
+        try { var pt = window._selectedChatPartner || window._currentChatPartner;
+              if (pt && window.appState && window.appState.currentView === 'comm' && typeof renderMsgChat === 'function') renderMsgChat(pt); } catch(e) {}
+        try { if (typeof updateMessageBadge === 'function') updateMessageBadge(); } catch(e) {}
+      }
+      /* 3) 팀원: 자리 비운 사이 새로 배정된 DB */
+      if (!admin && typeof loadDBRecords === 'function') {
+        var before = (window.appState && window.appState.records) || [];
+        if (before.length) {
+          var known = {}; before.forEach(function(r){ if (r) known[String(r.id)] = true; });
+          await loadDBRecords();
+          var missed = ((window.appState && window.appState.records) || []).filter(function(d){
+            if (!d || known[String(d.id)] || d.member !== me.name) return false;
+            var raw = d.raw || {};
+            return !!(raw.hasAdminAlert || raw.isUnreadAdminAlert || raw.isReassigned);   /* 실시간 배정 알림과 같은 기준 */
+          });
+          if (missed.length) {
+            window._newDbAlertCount = (window._newDbAlertCount || 0) + missed.length;
+            if (typeof updateNewDbAlertBadge === 'function') updateNewDbAlertBadge();
+            if (typeof showToast === 'function') showToast('📥 자리 비운 사이 새 DB ' + missed.length + '건이 배정되었습니다', 'info');
+            if (typeof showSystemNotification === 'function') showSystemNotification('📥 새 DB 배정', missed.length + '건이 배정되었습니다.');
+          }
+          try { if (typeof renderList === 'function') renderList(); } catch(e) {}
+          try { if (typeof updateNewDBBadge === 'function') updateNewDBBadge(); } catch(e) {}
+          try { if (typeof updateMyReassignBadge === 'function') updateMyReassignBadge(); } catch(e) {}
+        }
+      }
+      /* 4) 관리자: 재배정 대기 배지 + 가입 대기 */
+      if (admin) { await __refreshFrozenForAdminV35(); await __refreshPendingBadgeV35(); }
+    } catch(e) { console.warn('[v35.3.93 재확인]', e); }
+    finally { _busy = false; }
+  }
+  window.__catchUpV35 = __catchUpV35;
+
+  document.addEventListener('visibilitychange', function(){
+    if (document.visibilityState === 'hidden') { _hiddenAt = Date.now(); return; }
+    if (_hiddenAt && (Date.now() - _hiddenAt) >= 60000) __catchUpV35('창 복귀');   /* 1분 이상 가려졌다 돌아올 때만 */
+    _hiddenAt = 0;
+  });
+  window.addEventListener('online', function(){ _lastRun = 0; __catchUpV35('인터넷 재연결'); });
+  setInterval(function(){
+    try {
+      var me = window.currentUser; if (!me || document.visibilityState !== 'visible' || window.isExternalPortal) return;
+      var admin = _isAdminV(me);
+      var broken = !_chOk(window._messagesChannel) || (!admin && !_chOk(window._dbAssignmentChannel)) || (admin && !_chOk(window.__adminBadgeChannel));
+      if (broken) __catchUpV35('연결 끊김 감지');
+      else if (admin) __refreshPendingBadgeV35();
+    } catch(e) {}
+  }, 60000);
+
+  /* 로그인 직후(subscribeToNewMessages 호출 시점)에 관리자 실시간·가입 대기도 함께 시작 / 로그아웃 때 정리 */
+  if (typeof subscribeToNewMessages === 'function') {
+    var __origSubMsgV35 = subscribeToNewMessages;
+    subscribeToNewMessages = async function(){
+      var r = await __origSubMsgV35.apply(this, arguments);
+      try { if (_isAdminV(window.currentUser) && !_chOk(window.__adminBadgeChannel)) { __subscribeAdminBadgesV35(); __refreshPendingBadgeV35(); } } catch(e) {}
+      return r;
+    };
+    window.subscribeToNewMessages = subscribeToNewMessages;
+  }
+  if (typeof unsubscribeNewMessages === 'function') {
+    var __origUnsubMsgV35 = unsubscribeNewMessages;
+    unsubscribeNewMessages = async function(){
+      try { if (window.__adminBadgeChannel && typeof sb !== 'undefined' && sb) { await sb.removeChannel(window.__adminBadgeChannel); } } catch(e) {}
+      window.__adminBadgeChannel = null; _lastPending = null;
+      return __origUnsubMsgV35.apply(this, arguments);
+    };
+    window.unsubscribeNewMessages = unsubscribeNewMessages;
+  }
+})();
+
 // 메시지의 DB 링크 클릭 → DB 모달 열기
 // v35.1.19 김지훈: v34.4 line 2932 openTodoItem 패턴 동등화 — 화면 전환 없이 모달 오버레이
 async function openDBFromMessage(dbId) {
@@ -22554,7 +22802,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.90';
+  var VER35='v35.3.93';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -22571,7 +22819,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.90';
+  var VER35='v35.3.93';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
