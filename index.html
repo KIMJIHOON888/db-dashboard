@@ -2858,7 +2858,7 @@ input, select, textarea { font-family: inherit; }
             <button id="ext-reset-filter" class="btn btn-secondary" style="display:none;font-size:12px;padding:6px 12px" onclick="extPartnerFilter=null;extMetricFilter='';renderExternalDB()">전체 보기</button>
           </div>
         </div>
-        <div class="table-container"><table><thead><tr><th>접수일</th><th>제휴업체</th><th>담당팀원</th><th>업체명</th><th>전화</th><th>통화</th><th>진행상태</th><th>매출</th></tr></thead><tbody id="ext-detail-body"></tbody></table></div>
+        <div class="table-container"><table><thead><tr><th>접수일</th><th>제휴업체</th><th>담당팀원</th><th>넘길 때 상태</th><th>업체명</th><th>전화</th><th>통화</th><th>진행상태</th><th>매출</th></tr></thead><tbody id="ext-detail-body"></tbody></table></div>
         <div id="ext-pagination" style="display:none;margin-top:12px;text-align:center;padding:10px">
           <button class="btn btn-secondary" onclick="changeExtPage(-1)" id="ext-prev" style="margin-right:8px">← 이전</button>
           <span id="ext-page-info" style="font-weight:bold;color:#334155;margin:0 12px"></span>
@@ -8356,6 +8356,11 @@ async function executeReassignCore(id, targetMem, customReason) {
     hasAdminAlert: true, isUnreadAdminAlert: true, isReassigned: true,  // v35.1.18: 두 플래그 모두 true
     reassignedFrom: originalDB.member,
     reassignedDate: getTodayKST(),
+    /* v35.3.96 [대장 승인]: 원래 DB 번호 + 넘길 때 상태 기록 (외부DB 현황·받은 팀원 배너 표시용) */
+    reassignedFromId: String(originalDB.id),
+    handoffStatus: origRaw.status || originalDB.status || '',
+    handoffCallStatus: origRaw.callStatus || originalDB.callStatus || '',
+    handoffMeetStatus: origRaw.meetStatus || originalDB.meetStatus || '',
     isFrozen: false, frozenTo: '', frozenDate: '', frozenReason: '',
     nextNotifyDate: '', followupType: '', prospectStartDate: '',
     logs: clonedLogs,
@@ -9078,6 +9083,9 @@ async function openDBModal(id, rowNum) {
       }
     }
     $('reassign-received-sub').textContent = rec.reassignedDate ? '재배정일: ' + rec.reassignedDate : '';
+    /* v35.3.96 [대장 승인]: 넘길 때 상태 함께 표시 (예: 재배정일 2026-11-20 · 넘길 때 상태: 부재중) */
+    try { var _hoL = (typeof window.__handoffLabelV35 === 'function') ? window.__handoffLabelV35(rec) : '';
+          if (_hoL) $('reassign-received-sub').textContent += (rec.reassignedDate ? ' · ' : '') + '넘길 때 상태: ' + _hoL; } catch (_hoE) {}
   } else {
     reassignBanner.style.display = 'none';
   }
@@ -9815,6 +9823,11 @@ async function executeRedistribution() {
     hasAdminAlert: true, isUnreadAdminAlert: true, isReassigned: true,  // v35.1.18: 두 플래그 모두 true
     reassignedFrom: originalDB.member,
     reassignedDate: getTodayKST(),
+    /* v35.3.96 [대장 승인]: 원래 DB 번호 + 넘길 때 상태 기록 (외부DB 현황·받은 팀원 배너 표시용) */
+    reassignedFromId: String(originalDB.id),
+    handoffStatus: origRaw.status || originalDB.status || '',
+    handoffCallStatus: origRaw.callStatus || originalDB.callStatus || '',
+    handoffMeetStatus: origRaw.meetStatus || originalDB.meetStatus || '',
     isFrozen: false, frozenTo: '', frozenDate: '', frozenReason: '',
     nextNotifyDate: '', followupType: '', prospectStartDate: '',
     logs: clonedLogs,
@@ -11547,6 +11560,11 @@ async function deleteDBModal() {
   }
   
   if (!modalState.currentId) return;
+  /* v35.3.95 [대장 요청 2026-11-24] 조인웍 선임은 삭제 불가 — 직급과 관계없이 담당 팀장만 삭제 (버튼 잠금이 풀린 경우에도 여기서 한 번 더 차단) */
+  if (typeof window.__isJointSeniorFor === 'function' && window.__isJointSeniorFor(modalState.currentId)) {
+    if (typeof showToast === 'function') showToast('조인웍 DB는 담당 팀장만 삭제할 수 있습니다.', 'warning');
+    return;
+  }
   if (!confirm('정말 이 DB를 삭제하시겠습니까?\n삭제된 데이터는 복구할 수 없습니다.')) return;
   try {
     const { error } = await sb.from('db_records').delete().eq('id', modalState.currentId);
@@ -14849,7 +14867,7 @@ function renderExternalDB(){
   var endIdx = Math.min(startIdx + window.extPageSize, allItems.length);
   var pageItems = allItems.slice(startIdx, endIdx);
   if(pageItems.length === 0){
-    detailBody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:30px;color:#94a3b8">데이터 없음</td></tr>';
+    detailBody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:30px;color:#94a3b8">데이터 없음</td></tr>';   /* v35.3.96: 칸 1개 추가 → 9 */
   } else {
     var detailRows = [];
     pageItems.forEach(function(d){
@@ -14860,7 +14878,9 @@ function renderExternalDB(){
       detailRows.push('<tr onclick="openDBModal(\'' + d.id + '\')" style="cursor:pointer">'
         + '<td>' + (d.date || '') + '</td>'
         + '<td style="color:#1e40af;font-weight:600">' + (d.sourceDesc || '-') + '</td>'
-        + '<td>' + (d.member || '') + '</td>'
+        /* v35.3.96 [대장 승인]: 재배정 DB는 '이전 담당 → 지금 담당' + 넘길 때 상태 */
+        + '<td>' + ((d.isReassigned && d.reassignedFrom) ? '<span style="color:#94a3b8">' + escapeHtml(d.reassignedFrom) + ' → </span>' : '') + escapeHtml(d.member || '') + '</td>'
+        + '<td>' + (function(){ var _h = (typeof window.__handoffLabelV35 === 'function') ? window.__handoffLabelV35(d) : ''; return _h ? '<span class="badge" style="background:#f1f5f9;color:#475569">' + escapeHtml(_h) + '</span>' : '<span style="color:#cbd5e1">-</span>'; })() + '</td>'
         + '<td style="font-weight:bold">' + (d.company || '') + '</td>'
         + '<td>' + (d.phone ? '<a href="tel:' + escapeHtml(d.phone) + '" class="phone-link" onclick="event.stopPropagation()">' + escapeHtml(d.phone) + '</a>' : '<span style="color:#cbd5e1">-</span>') + '</td>'
         + '<td>' + callBadge + '</td>'
@@ -22040,12 +22060,19 @@ window.unsubscribeNewMessages = unsubscribeNewMessages;
       if (el.tagName !== 'SELECT') el.style.pointerEvents = 'none';
       el.title = '담당 팀장만 할 수 있습니다';
     });
+    /* v35.3.95 [대장 요청 2026-11-24] 조인웍 선임은 출처(DB출처·출처 부가설명) 수정 불가 — 고정값 */
+    ['input-source', 'input-source-desc'].forEach(function(id){
+      var el = document.getElementById(id); if (!el) return;
+      el.disabled = true; el.style.background = '#f1f5f9'; el.style.color = '#475569'; el.style.cursor = 'not-allowed';
+      el.title = '조인웍 DB의 출처는 담당 팀장이 정한 값으로 고정됩니다';
+    });
   }
   if (typeof openDBModal === 'function') {
     var __origOpenDBModalV35 = openDBModal;
     openDBModal = async function(){
       var r = await __origOpenDBModalV35.apply(this, arguments);
-      try { var ms = window.modalState || {}; if (ms.isShareViewMode && window.__isJointSeniorFor(ms.currentId)) __lockOwnerOnlyV35(); } catch(e) {}
+      /* v35.3.95: 목록의 조인웍 열람 경로가 아니어도(예: SM이 선임인 같은 팀 DB를 일반 화면으로 열 때) 선임이면 항상 잠금 */
+      try { var ms = window.modalState || {}; if (window.__isJointSeniorFor(ms.currentId)) __lockOwnerOnlyV35(); } catch(e) {}
       return r;
     };
     window.openDBModal = openDBModal;
@@ -22210,6 +22237,46 @@ window.unsubscribeNewMessages = unsubscribeNewMessages;
       }
     };
   }
+})();
+
+/* ===== v35.3.96 [대장 승인 2026-11-24 · 개선 1·3·4] 재배정 이력: 이전 담당 → 지금 담당 + '넘길 때 상태' =====
+   · 재배정·재배분 때 새 DB에 원래 DB 번호(reassignedFromId)와 넘길 때 상태(handoffStatus/CallStatus/MeetStatus)를 기록
+   · 옛 재배정 건(기록 없음)은 관리자 화면에서 동결된 원래 DB(같은 전화번호 또는 업체명)를 찾아 대신 표시
+   · 표시: 외부DB 현황 상세 표(담당팀원 칸 '이전 → 지금' + '넘길 때 상태' 칸) / 받은 팀원 상세창 상단 배너 */
+(function(){
+  function _lbl(st, call, meet){
+    st = String(st || '').trim(); call = String(call || '').trim(); meet = String(meet || '').trim();
+    if (st === '진행중') st = '상담 진행중';
+    if (st && st !== '선택' && st !== '대기') return st;
+    if (call === '통화완료' && meet === '진행') return '미팅진행';
+    if (call && call !== '선택') return call;
+    return '미진행';
+  }
+  function _digits(v){ return String(v || '').replace(/[^0-9]/g, ''); }
+  /* 넘길 때 상태 글자 (기록이 있으면 기록, 없으면 화면에 있는 동결 원본에서 찾기) — 재배정 DB가 아니면 '' */
+  window.__handoffLabelV35 = function(d){
+    try {
+      if (!d) return '';
+      var raw = d.raw || {};
+      if (!(d.isReassigned || d.is_reassigned || raw.isReassigned)) return '';
+      if (raw.handoffStatus != null || raw.handoffCallStatus != null) return _lbl(raw.handoffStatus, raw.handoffCallStatus, raw.handoffMeetStatus);
+      var from = d.reassignedFrom || raw.reassignedFrom || '', to = d.member || raw.member || '';
+      if (!from) return '';
+      var ph = _digits(d.phone || raw.phone), co = String(d.company || raw.company || '').trim();
+      var recs = (window.appState && window.appState.records) || [];
+      var cands = recs.filter(function(o){
+        if (!o || String(o.id) === String(d.id)) return false;
+        var or = o.raw || {};
+        if (!(o.isFrozen || o.is_frozen || or.isFrozen)) return false;
+        if ((o.member || or.member) !== from || (or.frozenTo || o.frozenTo || '') !== to) return false;
+        var oph = _digits(o.phone || or.phone);
+        return (ph && oph && ph === oph) || (co && String(o.company || or.company || '').trim() === co);
+      });
+      if (!cands.length) return '';
+      var o = cands[0], or2 = o.raw || {};
+      return _lbl(or2.status || o.status, or2.callStatus || o.callStatus, or2.meetStatus || o.meetStatus);
+    } catch(e) { return ''; }
+  };
 })();
 
 // 메시지의 DB 링크 클릭 → DB 모달 열기
@@ -23020,7 +23087,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.94';
+  var VER35='v35.3.96';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23037,7 +23104,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.94';
+  var VER35='v35.3.96';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
