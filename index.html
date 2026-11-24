@@ -11316,13 +11316,21 @@ async function saveDBModal(shouldClose) {
     }
     window._isSaving = true;
     
+    // v35.3.94 [조인웍 전면 수정] 저장 직전(조인웍 DB만): 동시 수정 확인 · 계약/쉐어 변경 기록 · 마지막 저장자 표시
+    //   다른 팀장이 먼저 저장했으면 여기서 멈춤(덮어쓰기 방지). 조인웍이 아닌 DB는 아무것도 하지 않음
+    if (modalState.currentId && typeof window.__jointPreSaveV35 === 'function') {
+      await window.__jointPreSaveV35(supaPayload);
+    }
     let result;
     if (modalState.currentId) {
       // v35.1.18: 쉐어 동결 모드면 RPC save_share_note 호출 (보안 우선)
       //   - 매니저 DB의 메모/타임라인만 정밀하게 변경 (계약 금액/상태/쉐어 비율 등은 절대 변경 불가)
       //   - SQL 함수가 SECURITY DEFINER로 작동 → RLS 우회하면서도 본인 쉐어 받았는지 검증
       //   - 김지훈이 Supabase에 save_share_note 함수 등록 필요
-      if (modalState.isShareViewMode) {
+      if (modalState.isShareViewMode && typeof window.__isJointSeniorFor === 'function' && window.__isJointSeniorFor(modalState.currentId)) {
+        /* v35.3.94 [조인웍 전면 수정]: 조인웍 선임 = 서버 함수 save_joint_record 로 모든 칸 저장 (담당자·팀·동결·조인웍 지정은 서버가 고정) */
+        result = await window.__saveJointFullV35(supaPayload);
+      } else if (modalState.isShareViewMode) {
         /* v35.3.30: 조인웍은 2단계 전화이슈 메모도 공유 대상 → p_phone_issue 추가 전송.
            구 RPC(파라미터 없음) 환경이면 자동으로 기존 4개 파라미터로 재시도(회귀 0). */
         let rpcResult = await sb.rpc('save_share_note', {
@@ -11467,7 +11475,7 @@ async function saveDBModal(shouldClose) {
         var _audCompEl = document.getElementById('input-company');
         var _audComp = (_audCompEl && _audCompEl.value.trim()) || '(업체명 없음)';
         // 쉐어/조인웍 보기(save_share_note 경로)는 녹취가 원본 DB에 저장되지 않으므로 알림도 보내지 않음
-        if (_stillThere.length > 0 && _audDbId && !modalState.isShareViewMode && typeof sendAudioUploadNotification === 'function') {
+        if (_stillThere.length > 0 && _audDbId && (!modalState.isShareViewMode || modalState.__jointFullSaved) && typeof sendAudioUploadNotification === 'function') {   /* v35.3.94: 조인웍 선임 저장도 녹취가 DB에 저장되므로 알림 */
           // 모달이 닫혀도 안전하도록 필요한 값은 지금 복사해서 넘김
           sendAudioUploadNotification({
             dbId: String(_audDbId),
@@ -18903,6 +18911,8 @@ async function __audioAttachInBackground(job, kind, files) {
     var added = files.filter(function(x) { return x && x.storagePath && !have[x.storagePath]; });
     added.forEach(function(x) { af[k].push(x); });
     raw.audioFiles = af;
+    // v35.3.94: 조인웍 DB면 마지막 저장자 표시(선임의 동시 수정 확인용)
+    if (raw.jointWorker) { raw._lastSavedBy = (window.currentUser && window.currentUser.name) || ''; raw._lastSavedAt = new Date().toISOString(); }
     // 3) 저장
     var u = await sb.from('db_records').update({ raw: raw, updated_at: new Date().toISOString() }).eq('id', dbId).select('id').maybeSingle();
     if (u.error || !u.data) {
@@ -21994,6 +22004,214 @@ window.unsubscribeNewMessages = unsubscribeNewMessages;
   }
 })();
 
+/* ===== v35.3.94 [대장 승인 2026-11-24] 조인웍 전면 수정 — 선임 팀장도 담당 팀장과 똑같이 모든 칸 입력·저장 =====
+   · 선임 저장 = 서버 함수 save_joint_record (담당자·팀·동결·조인웍 지정은 서버가 고정 / 승인 계정·선임 본인만 통과)
+   · 담당 팀장 전용: 조인웍 지정 · 삭제 · 재배정 요청 (선임 화면에서만 잠금)
+   · 동시 수정 보호: 내가 창을 연 뒤 '다른 팀장'이 저장했으면 덮어쓰지 않고 안내 (raw._lastSavedBy/_lastSavedAt)
+   · 계약 금액·쉐어 비율 변경은 활동 타임라인에 자동 기록 (조인웍 DB만)
+   · 녹취: 선임이 올린 녹취도 그 DB에 저장(백그라운드 완료분은 서버에서 녹취만 추가) / 듣기 권한은 서버(can_access_recording)
+   원본 함수는 고치지 않고 감싸기 + 저장 분기 1곳 · 알림 조건 1곳 · 녹취 저장 표시 1곳만 추가 */
+(function(){
+  function _me(){ return (window.currentUser && window.currentUser.name) || ''; }
+  function _findRec(id){
+    if (id == null) return null;
+    var s = String(id), f = function(a){ return (a || []).find(function(r){ return r && String(r.id) === s; }); };
+    return f(window.appState && window.appState.records) || f(window.__jointCache) || f(window.__crossShareCache) || null;
+  }
+  function _rawOf(rec){ return (rec && (rec.raw || rec)) || {}; }
+  /* 지금 사용자가 이 DB의 '조인웍 선임'(담당자는 아님)인가 */
+  window.__isJointSeniorFor = function(idOrRec){
+    try {
+      var rec = (idOrRec && typeof idOrRec === 'object') ? idOrRec : _findRec(idOrRec);
+      var me = _me(); if (!rec || !me) return false;
+      var raw = _rawOf(rec);
+      var owner = raw.member || rec.member || '';
+      return (raw.jointWorker || '') === me && owner !== me;
+    } catch(e) { return false; }
+  };
+  function _isJointDb(rec){ var raw = _rawOf(rec); return !!(raw && raw.jointWorker); }
+
+  /* ── 상세창 열 때: 선임이면 일반 편집 상태로 + 담당 팀장 전용 3가지만 잠금 / 조인웍 DB는 열 때의 저장 표시 기억 ── */
+  /* 담당 팀장 전용(조인웍 지정·삭제·재배정 요청) 잠금 — openDBModal 끝에서 버튼을 다시 켜므로 열기가 끝난 뒤에도 한 번 더 적용 */
+  function __lockOwnerOnlyV35(){
+    ['btn-reassign-req', 'btn-reassign-request', 'btn-modal-delete', 'input-joint-worker'].forEach(function(id){
+      var el = document.getElementById(id); if (!el) return;
+      el.disabled = true; el.style.opacity = '0.4'; el.style.cursor = 'not-allowed';
+      if (el.tagName !== 'SELECT') el.style.pointerEvents = 'none';
+      el.title = '담당 팀장만 할 수 있습니다';
+    });
+  }
+  if (typeof openDBModal === 'function') {
+    var __origOpenDBModalV35 = openDBModal;
+    openDBModal = async function(){
+      var r = await __origOpenDBModalV35.apply(this, arguments);
+      try { var ms = window.modalState || {}; if (ms.isShareViewMode && window.__isJointSeniorFor(ms.currentId)) __lockOwnerOnlyV35(); } catch(e) {}
+      return r;
+    };
+    window.openDBModal = openDBModal;
+  }
+  if (typeof toggleShareViewMode === 'function') {
+    var __origToggleShareV35 = toggleShareViewMode;
+    toggleShareViewMode = function(isShareView, originalDB){
+      var ms = window.modalState || {};
+      try {
+        var rec0 = originalDB || ms.originalDB || _findRec(ms.currentId);
+        ms.__jointOpenStamp = (rec0 && _isJointDb(rec0)) ? String(_rawOf(rec0)._lastSavedAt || '') : '';
+        ms.__jointFullSaved = false;
+      } catch(e) {}
+      if (isShareView && window.__isJointSeniorFor(originalDB || ms.originalDB || ms.currentId)) {
+        var r = __origToggleShareV35.call(this, false, null);   /* 담당 팀장과 같은 '일반 편집' 상태 */
+        try {
+          var banner = document.getElementById('share-view-banner');
+          var bt = document.getElementById('share-view-banner-text');
+          var sub = document.getElementById('share-view-banner-sub');
+          var od = originalDB || ms.originalDB || {};
+          var owner = _rawOf(od).member || od.member || '';
+          if (banner) banner.style.display = 'block';
+          if (bt) bt.textContent = '조인웍 DB' + (owner ? ' · 담당 ' + owner + ' 팀장' : '');
+          if (sub) sub.textContent = '담당 팀장과 똑같이 모든 칸을 입력·저장할 수 있습니다 (조인웍 지정·삭제·재배정 요청은 담당 팀장만)';
+          __lockOwnerOnlyV35();
+        } catch(e) { console.warn('[v35.3.94 조인웍 화면]', e); }
+        return r;
+      }
+      return __origToggleShareV35.apply(this, arguments);
+    };
+    window.toggleShareViewMode = toggleShareViewMode;
+  }
+
+  /* ── 계약 금액·쉐어 변경 기록용 ── */
+  function _num(v){ return Number(String(v == null ? 0 : v).replace(/,/g, '')) || 0; }
+  function _shareSig(c){
+    return ((c && Array.isArray(c.shareList)) ? c.shareList : [])
+      .filter(function(s){ return s && s.partner && s.partner !== '선택'; })
+      .map(function(s){ return s.partner + ' ' + (s.percent != null && s.percent !== '' ? s.percent : 0) + '%'; }).join(', ');
+  }
+  function _contractsOf(raw){
+    if (raw && Array.isArray(raw.contracts) && raw.contracts.length) return raw.contracts;
+    if (raw && Array.isArray(raw.shareList) && raw.shareList.length) return [{ shareList: raw.shareList, totalAmount: raw.totalAmount, amount: raw.amount }];
+    return [];
+  }
+  window.__jointChangeLogsV35 = function(prevRaw, nextRaw, who){
+    var out = [];
+    try {
+      var a = _contractsOf(prevRaw), b = _contractsOf(nextRaw), n = Math.max(a.length, b.length);
+      for (var i = 0; i < n; i++) {
+        var o = a[i] || null, c = b[i] || null, tag = (n > 1) ? ' (계약 ' + (i + 1) + ')' : '';
+        if (i >= 1) {   /* 첫 계약 금액은 기존 자동기록(계약금액)이 남김 */
+          var oa = o ? _num(o.totalAmount || o.amount) : 0, ca = c ? _num(c.totalAmount || c.amount) : 0;
+          if (oa !== ca) out.push('계약금액' + tag + ' ' + oa.toLocaleString() + ' → ' + ca.toLocaleString());
+        }
+        var os = _shareSig(o), cs = _shareSig(c);
+        if (os !== cs) out.push('쉐어' + tag + ' [' + (os || '없음') + '] → [' + (cs || '없음') + ']');
+      }
+    } catch(e) { console.warn('[v35.3.94 변경기록]', e); }
+    return out.map(function(t){
+      return { time: new Date().toLocaleString(), text: '🤖 (시스템 자동기록) [' + who + '] ' + t + ' 변경', writer: who, type: 'system' };
+    });
+  };
+
+  /* ── 저장 직전 (조인웍 DB만): 담당 팀장 쪽 동시 수정 확인 · 변경 기록 · 마지막 저장자 표시 ── */
+  window.__jointPreSaveV35 = async function(supaPayload){
+    var ms = window.modalState || {};
+    ms.__jointFullSaved = false;
+    var id = ms.currentId; if (!id || !supaPayload) return;
+    var prev = _findRec(id), prevRaw = _rawOf(prev), nextRaw = supaPayload.raw || {};
+    if (!(prevRaw.jointWorker || nextRaw.jointWorker)) return;   /* 조인웍 DB가 아니면 아무것도 안 함 (기존과 100% 동일) */
+    var me = _me(), senior = window.__isJointSeniorFor(prev || id);
+    if (!senior && typeof sb !== 'undefined' && sb) {   /* 담당 팀장: 서버의 최신 저장 표시 확인 (선임은 서버 함수가 확인) */
+      try {
+        var q = await sb.from('db_records').select('lastBy:raw->>_lastSavedBy,lastAt:raw->>_lastSavedAt').eq('id', id).maybeSingle();
+        var d = (q && q.data) || null;
+        if (d && d.lastBy && d.lastBy !== me && String(d.lastAt || '') !== String(ms.__jointOpenStamp || '')) {
+          var msg = '⚠️ ' + d.lastBy + ' 팀장이 이 창을 연 뒤에 먼저 저장했습니다.\n\n덮어쓰지 않도록 이번 저장은 멈췄습니다.\n작성 중인 내용을 복사해 두고 창을 닫았다가 다시 열면 최신 내용이 보입니다.';
+          try { alert(msg); } catch(_a) {}
+          try {   /* 다음에 열 때 최신 내용이 보이도록 화면 캐시만 갱신 */
+            var fr = await sb.from('db_records').select('*').eq('id', id).maybeSingle();
+            if (fr && fr.data && window.appState && Array.isArray(window.appState.records)) {
+              var ix = window.appState.records.findIndex(function(r){ return r && String(r.id) === String(id); });
+              if (ix >= 0 && typeof normalizeDBRecord === 'function') window.appState.records[ix] = normalizeDBRecord(fr.data);
+            }
+          } catch(_r) {}
+          throw new Error(d.lastBy + ' 팀장이 먼저 저장 — 창을 다시 열어 최신 내용 확인 후 저장해 주세요');
+        }
+      } catch(e) { if (e && /먼저 저장/.test(e.message || '')) throw e; console.warn('[v35.3.94 동시수정 확인] 건너뜀:', e && e.message); }
+    }
+    var logs = window.__jointChangeLogsV35(prevRaw, nextRaw, me);
+    if (logs.length && Array.isArray(supaPayload.logs)) {
+      for (var i = logs.length - 1; i >= 0; i--) supaPayload.logs.unshift(logs[i]);
+      if (supaPayload.raw && supaPayload.raw.logs !== supaPayload.logs && Array.isArray(supaPayload.raw.logs)) {
+        for (var j = logs.length - 1; j >= 0; j--) supaPayload.raw.logs.unshift(logs[j]);
+      }
+    }
+    if (!senior && supaPayload.raw) { supaPayload.raw._lastSavedBy = me; supaPayload.raw._lastSavedAt = new Date().toISOString(); }
+  };
+
+  /* ── 선임 저장: 서버 함수로 모든 칸 저장 ── */
+  window.__saveJointFullV35 = async function(supaPayload){
+    var ms = window.modalState || {};
+    var res = await sb.rpc('save_joint_record', { p_db_id: String(ms.currentId), p_payload: supaPayload, p_expected_stamp: String(ms.__jointOpenStamp || '') });
+    if (res.error) {
+      if (/save_joint_record|does not exist|PGRST202|Could not find/i.test(res.error.message || '')) {
+        try { alert('⚠️ 서버 준비가 아직 안 되어 조인웍 저장을 할 수 없습니다.\n관리자에게 알려주세요. (작성 내용은 저장되지 않았습니다)'); } catch(_a) {}
+        throw new Error('조인웍 저장 서버 함수 없음 — 관리자 확인 필요');
+      }
+      throw res.error;
+    }
+    var d = res.data || {};
+    if (d.conflict) {
+      try { alert('⚠️ ' + (d.last_by || '담당') + ' 팀장이 이 창을 연 뒤에 먼저 저장했습니다.\n\n덮어쓰지 않도록 이번 저장은 멈췄습니다.\n작성 중인 내용을 복사해 두고 창을 닫았다가 다시 열면 최신 내용이 보입니다.'); } catch(_a) {}
+      try { if (typeof window.__loadJointDbs === 'function') await window.__loadJointDbs(); } catch(_r) {}
+      throw new Error((d.last_by || '담당') + ' 팀장이 먼저 저장 — 창을 다시 열어 최신 내용 확인 후 저장해 주세요');
+    }
+    if (!d.ok) throw new Error('조인웍 저장 실패');
+    ms.__jointOpenStamp = String(d.stamp || '');
+    ms.__jointFullSaved = true;
+    try {
+      if (typeof window.__loadJointDbs === 'function') await window.__loadJointDbs();
+      if (typeof window.__loadCrossShares === 'function') await window.__loadCrossShares();
+    } catch(_e) { console.warn('[v35.3.94 캐시 갱신]', _e && _e.message); }
+    return { data: null, error: null };
+  };
+
+  /* ── 선임의 백그라운드 녹취 완료분: 서버에서 '녹취만 추가' (담당 팀장 DB를 직접 읽을 수 없으므로) ── */
+  if (typeof __audioAttachInBackground === 'function') {
+    var __origAttachV35 = __audioAttachInBackground;
+    __audioAttachInBackground = async function(job, kind, files){
+      var dbId = job && job.dbId ? String(job.dbId) : '';
+      if (!dbId || job.tempId || !window.__isJointSeniorFor(dbId)) return __origAttachV35.apply(this, arguments);
+      var label = '[' + (job.company || '업체') + ']', k = (kind === 'meeting') ? 'meeting' : 'incall';
+      try {
+        var res = await sb.rpc('save_joint_record', { p_db_id: dbId, p_payload: { __appendAudio: { kind: k, files: files } }, p_expected_stamp: null });
+        if (res.error || !res.data || !res.data.ok) {
+          console.warn('[v35.3.94 선임 녹취 연결]', res.error || res.data);
+          showToast('🔴 ' + label + ' 녹취를 DB에 연결하지 못했습니다. 해당 DB를 열어 다시 올려주세요. (파일은 보관됨)', 'error');
+          return false;
+        }
+        try { if (typeof window.__loadJointDbs === 'function') await window.__loadJointDbs(); } catch(_r) {}
+        try {
+          var ms = window.modalState || {};
+          if (typeof __audioModalOpen === 'function' && __audioModalOpen() && String(ms.currentId) === dbId) {
+            if (!ms.audioFiles) ms.audioFiles = { incall: [], meeting: [] };
+            if (!Array.isArray(ms.audioFiles[k])) ms.audioFiles[k] = [];
+            var have = {}; (ms.audioFiles.incall || []).concat(ms.audioFiles.meeting || []).forEach(function(x){ if (x && x.storagePath) have[x.storagePath] = true; });
+            files.forEach(function(x){ if (x && x.storagePath && !have[x.storagePath]) ms.audioFiles[k].push(x); });
+            if (typeof renderAudioLists === 'function') renderAudioLists({ raw: { audioFiles: ms.audioFiles } });
+          }
+        } catch(_m) {}
+        if (files.length && typeof sendAudioUploadNotification === 'function') {
+          sendAudioUploadNotification({ dbId: dbId, company: job.company, files: files.map(function(x){ return { name: x.name, kind: k }; }) });
+        }
+        showToast('✅ ' + label + ' 녹취 ' + files.length + '건 자동 저장 완료', 'success');
+        return true;
+      } catch(e) {
+        console.warn('[v35.3.94 선임 녹취 연결 예외]', e);
+        showToast('🔴 ' + label + ' 녹취 자동 저장 중 오류. 해당 DB를 열어 확인해주세요.', 'error');
+        return false;
+      }
+    };
+  }
+})();
+
 // 메시지의 DB 링크 클릭 → DB 모달 열기
 // v35.1.19 김지훈: v34.4 line 2932 openTodoItem 패턴 동등화 — 화면 전환 없이 모달 오버레이
 async function openDBFromMessage(dbId) {
@@ -22802,7 +23020,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.93';
+  var VER35='v35.3.94';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -22819,7 +23037,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.93';
+  var VER35='v35.3.94';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
