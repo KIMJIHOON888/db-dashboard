@@ -3816,12 +3816,29 @@ async function doForgot(){
 // ════════════════════════════════════════════════════════════════
 // 메인 화면 진입
 // ════════════════════════════════════════════════════════════════
+/* v35.4.00 [대장 승인 2026-12-08] 팀 바꾸기: 시스템관리자·BM이 [🔁 팀 바꾸기]로 고른 팀 작업실을 다시 열 때만 적용 (이 탭 1회용 · 2분 유효)
+   - v36 「N팀」 작업실 진입(?sso&t=)과 똑같이 그 팀 SM 시점으로 보기 범위만 좁힘. 서버 권한은 그대로 */
+function __wsApplyScope(me){
+  try {
+    if (!me || me.__wsTeam) return;
+    var raw = sessionStorage.getItem('dbpro_ws_switch');
+    if (!raw) return;
+    sessionStorage.removeItem('dbpro_ws_switch');
+    var o = JSON.parse(raw);
+    if (!o || ['1팀','2팀','3팀','4팀'].indexOf(o.team) < 0) return;
+    if (!(Date.now() - (Number(o.at) || 0) < 120000)) return;
+    if (!(me.role === 'system_admin' || me.role === 'branch_manager') || me.status !== 'approved') return;
+    me.__realRole = me.role; me.__realTeam = me.team; me.__wsTeam = o.team;
+    me.team = o.team; me.role = 'team_manager';
+  } catch(_e) {}
+}
 async function enterMain(me){
   // v35.1.72 김지훈: 외부 포털 모드면 enterMain 흐름 차단 (삼중 안전판)
   if (window.isExternalPortal) {
     console.log('[enterMain] 외부 포털 모드 - showScreen 차단');
     return;
   }
+  __wsApplyScope(me);  /* v35.4.00: 팀 바꾸기로 다시 연 경우에만 작동 */
   showScreen('main');
 
   const roleText = {
@@ -4760,6 +4777,7 @@ function resetPassword(u){
               try {
                 var _vt = ((new URLSearchParams(window.location.search)).get('t')||'').trim();
                 if (_vt && (_meRow.role === 'system_admin' || _meRow.role === 'branch_manager')) {
+                  _meRow.__realRole = _meRow.role; _meRow.__realTeam = _meRow.team; _meRow.__wsTeam = _vt;  /* v35.4.00: 원래 직급 기억 (작업실 표시·팀 바꾸기·팀 이동용) */
                   _meRow.team = _vt;
                   _meRow.role = 'team_manager';
                   console.log('[v36 SSO] 관리자 -> ' + _vt + ' 작업실 진입 (팀 스코프)');
@@ -23127,7 +23145,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.99';
+  var VER35='v35.4.00';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23144,7 +23162,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.99';
+  var VER35='v35.4.00';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -23997,7 +24015,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 (function(){
   'use strict';
   window.__tmUsers = window.__tmUsers || {};
-  function canMove(){ var me = window.currentUser || {}; return me.role === 'system_admin' || me.role === 'branch_manager'; }
+  function canMove(){ var me = window.currentUser || {}; var r = me.__realRole || me.role; /* v35.4.00: 팀 작업실에서도 원래 직급으로 판단 */ return r === 'system_admin' || r === 'branch_manager'; }
   function esc(t){ return (typeof escapeHtml === 'function') ? escapeHtml(String(t == null ? '' : t)) : String(t == null ? '' : t); }
   var TEAMS = ['1팀','2팀','3팀','4팀'];
 
@@ -24279,6 +24297,96 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
   function retry(){ var a = wrapBoot(), b = wrapOpen(), c = wrapCopy(), d = wrapRender();
     if (!(window.bootExternalPortalIfRequested.__pl && window.openDBModal.__pl && window.copyExternalLink.__pl && window.renderExternalDB.__pl)) setTimeout(retry, 300); }
   retry();
+})();
+</script>
+<script>
+/* ============================================================
+   v35.4.00 [대장 승인 2026-12-08] 팀 작업실 표시 + 팀 바꾸기
+   - v36 「N팀」 버튼으로 들어온 시스템관리자·BM: 왼쪽 위에 「N팀 작업실 · 시스템 관리자」 표시
+   - 프로필 아래 [🔁 팀 바꾸기]: 전체(원래 권한) / 다른 팀 작업실로 그 자리에서 다시 열기
+     (새로고침 방식 — 화면에 남은 이전 팀 자료가 섞이지 않게. 선택은 이 탭에서 한 번만 쓰고 지움)
+   - SM·팀장 화면, 직접 로그인(전체) 화면은 그대로. 서버 권한은 바뀌지 않음(보기 범위만 좁힘)
+   - 기존 함수는 감싸기만 함(enterMain·fillProfileBox) · 기존 코드에는 4곳만 추가(작업실 직급 기억 1줄 · 팀 바꾸기 함수 · enterMain 호출 1줄 · 팀 이동 판단 1줄)
+   ============================================================ */
+(function(){
+  'use strict';
+  var KEY = 'dbpro_ws_switch';
+  var TEAMS = ['1팀','2팀','3팀','4팀'];
+  var LBL = { system_admin: '시스템 관리자', branch_manager: 'BM' };
+  function isBoss(r){ return r === 'system_admin' || r === 'branch_manager'; }
+  function esc(t){ return (typeof escapeHtml === 'function') ? escapeHtml(String(t == null ? '' : t)) : String(t == null ? '' : t); }
+
+  function decorate(){
+    try {
+      var me = window.currentUser;
+      if (!me || !me.__wsTeam || !isBoss(me.__realRole)) return;
+      var text = me.__wsTeam + ' 작업실 · ' + (LBL[me.__realRole] || me.__realRole);
+      var pr = document.getElementById('profile-role'); if (pr) pr.textContent = text;
+      var mr = document.getElementById('me-role'); if (mr) mr.textContent = text;
+      if (pr && !document.getElementById('ws-team-switch')) {
+        var sel = document.createElement('select');
+        sel.id = 'ws-team-switch';
+        sel.title = '다른 팀 작업실이나 전체 화면으로 바꾸기';
+        sel.style.cssText = 'display:block;width:100%;max-width:100%;box-sizing:border-box;margin:6px 0 8px;padding:5px 8px;font-size:12px;font-weight:600;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;cursor:pointer';
+        var opts = '<option value="__cur" selected>🔁 팀 바꾸기 (지금 ' + esc(me.__wsTeam) + ')</option>'
+                 + '<option value="전체">전체 — 원래 권한 (1~4팀 모두)</option>';
+        TEAMS.forEach(function(t){ if (t !== me.__wsTeam) opts += '<option value="' + t + '">' + t + ' 작업실</option>'; });
+        sel.innerHTML = opts;
+        sel.addEventListener('change', function(){
+          var v = sel.value;
+          if (v === '__cur') return;
+          var msg = (v === '전체' ? '전체 화면(원래 권한)' : v + ' 작업실') + '으로 다시 엽니다.\n열려 있는 창에 작성 중인 내용이 있으면 먼저 저장해 주세요.';
+          if (!confirm(msg)) { sel.value = '__cur'; return; }
+          try {
+            if (v === '전체') sessionStorage.removeItem(KEY);
+            else sessionStorage.setItem(KEY, JSON.stringify({ team: v, at: Date.now() }));
+          } catch(_e) {}
+          location.reload();
+        });
+        pr.parentNode.insertBefore(sel, pr.nextSibling);
+      }
+    } catch(_e) {}
+  }
+
+  function wrap(){
+    var ok = true;
+    if (typeof window.enterMain === 'function' && !window.enterMain.__ws) {
+      var _em = window.enterMain;
+      var em = function(me){
+        var r = _em.apply(this, arguments);   /* 팀 바꾸기 적용은 enterMain 안(__wsApplyScope)에서 */
+        try { decorate(); if (r && typeof r.then === 'function') r.then(decorate, function(){}); } catch(_e) {}
+        return r;
+      };
+      em.__ws = true; window.enterMain = em;
+    } else if (typeof window.enterMain !== 'function') ok = false;
+    if (typeof window.fillProfileBox === 'function' && !window.fillProfileBox.__ws) {
+      var _fp = window.fillProfileBox;
+      var fp = function(){
+        var r = _fp.apply(this, arguments);
+        decorate();
+        return r;
+      };
+      fp.__ws = true; window.fillProfileBox = fp;
+    } else if (typeof window.fillProfileBox !== 'function') ok = false;
+    return ok;
+  }
+  /* 이 스크립트·팀 이동 버튼 장치가 붙기 전에 화면이 먼저 그려졌을 때(로그인 응답이 빠른 경우) 한 번 더 맞춤
+     - 팀원 목록이 [팀 이동] 장치 없이 그려졌으면(장치가 본 팀원 0명) 목록만 한 번 다시 그림 */
+  function catchUp(){
+    decorate();
+    try {
+      var me = window.currentUser;
+      if (me && isBoss(me.__realRole || me.role) && typeof loadAdminData === 'function'
+          && window.renderUserRow && window.renderUserRow.__tm
+          && document.querySelector('#users-list [data-uid][data-active]')
+          && Object.keys(window.__tmUsers || {}).length === 0) {
+        loadAdminData();
+      }
+    } catch(_e) {}
+  }
+  function install(){ var ok = wrap(); catchUp(); if (!ok) setTimeout(install, 400); }
+  if (document.readyState !== 'loading') install(); else document.addEventListener('DOMContentLoaded', install);
+  setTimeout(catchUp, 1500); setTimeout(catchUp, 4000);
 })();
 </script>
 </body>
