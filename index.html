@@ -4796,7 +4796,7 @@ function resetPassword(u){
   // 사고: init()이 sb.auth.getSession() 후 enterMain 호출 -> 외부 포털 화면 덮어씀 (백지)
   // fix: URL에 ?partner=xxx 있으면 init() 자동 세션 복원 흐름 즉시 종료 + DOMContentLoaded boot 흐름에 양보
   try {
-    var _partnerParam = (new URLSearchParams(window.location.search)).get('partner');
+    var _partnerParam = (new URLSearchParams(window.location.search)).get('partner') || (new URLSearchParams(window.location.search)).get('p');   /* v35.3.99: 새 고유 링크(?p=)도 외부 포털 흐름으로 */
     if (_partnerParam && _partnerParam.trim()) {
       console.log('[init] URL ?partner 감지 - 외부 포털 흐름 양보:', _partnerParam);
       return;
@@ -23127,7 +23127,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.98';
+  var VER35='v35.3.99';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23144,7 +23144,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.98';
+  var VER35='v35.3.99';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -24105,6 +24105,180 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 
   function boot(){ var a = wrapRow(), b = wrapEdit(); if (!(window.renderUserRow && window.renderUserRow.__tm && window.editUser && window.editUser.__tm)) setTimeout(boot, 400); }
   if (document.readyState !== 'loading') boot(); else document.addEventListener('DOMContentLoaded', boot);
+})();
+</script>
+<script>
+/* ============================================================
+   v35.3.99 [대장 승인 2026-12-08] 외부업체 링크 보안 강화 2가지
+   ① 고유 링크: 관리자 [링크 복사] → ?p=무작위열쇠 (이름을 넣어도 안 열림) + [🔄 새로 발급] [⛔ 끄기]
+      - 서버: admin_partner_link(발급·새로발급·끄기, 관리자만) / get_partner_portal(열쇠로 열기, 보여줄 칸만)
+      - 예전 이름 링크(?partner=)는 서버에서 전환 기간(12/21)까지만 열리고, 그 뒤엔 '새 링크 요청' 안내
+      - 서버 준비 전이면 [링크 복사]는 예전 방식으로 자동 대체(작동 중단 없음)
+   ② 링크에서 업체를 누르면 직원용 상세창 대신 '진행 요약 카드' (계약 금액 표시 — 대장 결정)
+      - 서버가 애초에 메모·활동기록·쉐어·녹음·대표자를 보내지 않음(화면에서 숨기는 것만이 아님)
+   - 기존 함수는 감싸기만 함(copyExternalLink·bootExternalPortalIfRequested·openDBModal·renderExternalDB) — 기존 코드는 init 한 줄만 보강
+   ============================================================ */
+(function(){
+  'use strict';
+  function esc(t){ return (typeof escapeHtml === 'function') ? escapeHtml(String(t == null ? '' : t)) : String(t == null ? '' : t); }
+  function baseUrl(){ return (window.location.href || '').split('#')[0].split('?')[0]; }
+  function toast(m, t){ if (typeof showToast === 'function') showToast(m, t || 'success'); }
+  function copyText(url, okMsg){
+    function fb(){ try { prompt('아래 링크를 복사하세요.', url); } catch(_e) {} }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function(){ toast(okMsg); }).catch(fb); else fb();
+  }
+  function isMissingFn(err){ var m = (err && (err.message || err.details || err.hint)) || ''; return /admin_partner_link|get_partner_portal|Could not find the function|does not exist|PGRST202/i.test(m) || (err && err.code === 'PGRST202'); }
+
+  /* ── ① 관리자: 링크 복사 / 새로 발급 / 끄기 ── */
+  async function linkAction(label, action){
+    var r = await sb.rpc('admin_partner_link', { p_label: label, p_action: action });
+    if (r.error) throw r.error;
+    return r.data || {};
+  }
+  function wrapCopy(){
+    if (typeof window.copyExternalLink !== 'function' || window.copyExternalLink.__pl) return false;
+    var _old = window.copyExternalLink;
+    var w = async function(partnerName){
+      var label = (typeof normalizePartner === 'function') ? normalizePartner(partnerName) : String(partnerName || '');
+      try {
+        var d = await linkAction(label, 'get');
+        if (!d.token) throw new Error('링크 열쇠를 받지 못했습니다');
+        copyText(baseUrl() + '?p=' + encodeURIComponent(d.token), '🔒 고유 링크가 복사되었습니다 — 「' + (d.label || label) + '」 전용');
+      } catch(err) {
+        if (isMissingFn(err)) { toast('서버 준비 전이라 예전 방식 링크로 복사합니다', 'warning'); return _old.apply(this, arguments); }
+        toast('링크 만들기 실패: ' + ((err && err.message) || err), 'error');
+      }
+    };
+    w.__pl = true; window.copyExternalLink = w; return true;
+  }
+  async function renew(label){
+    if (!confirm('「' + label + '」 링크를 새로 발급할까요?\n예전에 보낸 링크는 바로 안 열리게 됩니다.')) return;
+    try { var d = await linkAction(label, 'renew'); copyText(baseUrl() + '?p=' + encodeURIComponent(d.token), '🔄 새 링크가 복사되었습니다 — 예전 링크는 이제 안 열립니다'); }
+    catch(err) { toast(isMissingFn(err) ? '서버 준비(SQL)가 아직 안 되어 있습니다' : '새로 발급 실패: ' + ((err && err.message) || err), 'error'); }
+  }
+  async function turnOff(label){
+    if (!confirm('「' + label + '」 링크를 끌까요?\n지금 링크는 바로 안 열리게 됩니다. (다시 [링크 복사]를 누르면 새 링크가 만들어집니다)')) return;
+    try { await linkAction(label, 'off'); toast('⛔ 링크를 껐습니다 — 다시 쓰려면 [링크 복사]로 새 링크를 만드세요'); }
+    catch(err) { toast(isMissingFn(err) ? '서버 준비(SQL)가 아직 안 되어 있습니다' : '끄기 실패: ' + ((err && err.message) || err), 'error'); }
+  }
+  function decorate(){
+    try {
+      document.querySelectorAll('button[onclick*="copyExternalLink"]:not([data-pl-done])').forEach(function(btn){
+        btn.setAttribute('data-pl-done', '1');
+        var m = (btn.getAttribute('onclick') || '').match(/decodeURIComponent\("([^"]+)"\)/);
+        if (!m) return;
+        var label; try { label = decodeURIComponent(m[1]); } catch(_e) { return; }
+        var mk = function(txt, title, fn, color){
+          var b = document.createElement('button');
+          b.type = 'button'; b.className = btn.className; b.textContent = txt; b.title = title;
+          b.style.cssText = (btn.getAttribute('style') || '') + ';margin-left:4px' + (color ? ';color:' + color : '');
+          b.addEventListener('click', function(e){ e.preventDefault(); e.stopPropagation(); fn(label); });
+          return b;
+        };
+        var b1 = mk('🔄 새로 발급', '예전 링크를 막고 새 링크를 만들어 복사', renew, '');
+        var b2 = mk('⛔ 끄기', '이 제휴처 링크를 바로 막기', turnOff, '#be123c');
+        btn.parentNode.insertBefore(b2, btn.nextSibling);
+        btn.parentNode.insertBefore(b1, btn.nextSibling);
+      });
+    } catch(_e) { console.warn('[링크 버튼]', _e); }
+  }
+  function wrapRender(){
+    if (typeof window.renderExternalDB !== 'function' || window.renderExternalDB.__pl) return false;
+    var _r = window.renderExternalDB;
+    var w = function(){ var out = _r.apply(this, arguments); decorate(); return out; };
+    w.__pl = true; window.renderExternalDB = w; return true;
+  }
+
+  /* ── ① 외부업체: 고유 링크(?p=)로 열기 + 안내 화면 ── */
+  function notice(kind){
+    var msg = kind === 'empty' ? '아직 넘겨주신 DB가 없습니다.<br>DB가 등록되면 이 링크에서 바로 보입니다.'
+            : '이 링크로는 현황을 열 수 없습니다.<br>링크가 바뀌었거나 꺼졌을 수 있습니다.<br><b>담당자에게 새 링크를 요청해 주세요.</b>';
+    var el = document.getElementById('pl-notice');
+    if (!el) { el = document.createElement('div'); el.id = 'pl-notice'; document.body.appendChild(el); }
+    el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:linear-gradient(180deg,#eef4ff,#f8fbff);display:flex;align-items:center;justify-content:center;padding:24px';
+    el.innerHTML = '<div style="max-width:440px;width:100%;background:#fff;border:1px solid #dbeafe;border-radius:20px;padding:28px 26px;text-align:center;box-shadow:0 18px 40px rgba(15,23,42,.08);font-family:inherit">' +
+      '<div style="font-size:36px;margin-bottom:8px">' + (kind === 'empty' ? '📭' : '🔒') + '</div>' +
+      '<div style="font-size:17px;font-weight:800;color:#0f172a;margin-bottom:10px">외부업체 전용 조회 링크</div>' +
+      '<div style="font-size:14px;line-height:1.7;color:#475569">' + msg + '</div>' +
+      '<div style="font-size:11px;color:#94a3b8;margin-top:16px">© 오너스경영연구소 · 무단 복제·배포 금지</div></div>';
+    try { var ls = document.getElementById('login-screen'); if (ls) ls.style.display = 'none'; } catch(_e) {}
+  }
+  function qp(n){ try { return (new URLSearchParams(window.location.search)).get(n) || ''; } catch(_e) { return ''; } }
+  function wrapBoot(){
+    if (typeof window.bootExternalPortalIfRequested !== 'function' || window.bootExternalPortalIfRequested.__pl) return false;
+    var _b = window.bootExternalPortalIfRequested;
+    var w = async function(){
+      var tok = qp('p'), name = qp('partner');
+      if (tok && !name) {
+        try {
+          var r = await sb.rpc('get_partner_portal', { p_token: tok });
+          var d = r && r.data;
+          if (r.error || !d || !d.ok) { notice('bad'); return false; }
+          var rows = Array.isArray(d.rows) ? d.rows : [];
+          if (!rows.length) { notice('empty'); return false; }
+          if (!window.appState) window.appState = {};
+          window.appState.records = rows.map(function(x){ var raw = x.raw; if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch(_e) { raw = {}; } } return Object.assign({}, x, { raw: raw || {} }); });
+          window.partnerAliasMapCache = null;
+          window.externalPortalPartner = d.label;
+          window.isExternalPortal = true;
+          if (typeof setupExternalPortal === 'function') { if (setupExternalPortal() === false) { notice('bad'); return false; } }
+          return true;
+        } catch(err) { console.warn('[고유 링크]', err); notice('bad'); return false; }
+      }
+      var ok = await _b.apply(this, arguments);
+      if (!ok && name) notice('bad');
+      return ok;
+    };
+    w.__pl = true; window.bootExternalPortalIfRequested = w; return true;
+  }
+
+  /* ── ② 링크에서 업체를 누르면: 진행 요약 카드 ── */
+  function card(id){
+    var recs = (window.appState && window.appState.records) || [];
+    var d = recs.find(function(r){ return String(r.id) === String(id); });
+    if (!d) { toast('데이터를 찾을 수 없습니다.', 'error'); return; }
+    var nd = (typeof normalizeDBRecord === 'function') ? normalizeDBRecord(d) : d;
+    if (typeof isExternalPortalRecord === 'function' && !isExternalPortalRecord(nd)) { toast('해당 업체의 데이터만 조회할 수 있습니다.', 'error'); return; }
+    var g = function(k){ var v = nd ? nd[k] : ''; return (v === undefined || v === null) ? '' : v; };   /* DB Pro와 같은 우선순위(raw → 표준 칸) */
+    var st = String(g('status') || '').trim();
+    var pm = (typeof getExternalProgressMeta === 'function') ? getExternalProgressMeta(nd) : { label: st || '-', badge: '' };
+    var call = (typeof getCallStatusBadge === 'function') ? getCallStatusBadge(g('callStatus')) : esc(g('callStatus') || '-');
+    var md = String(g('meetDate') || '').trim(), ms = String(g('meetStatus') || '').trim();
+    var meet = md ? esc(md) + (ms === '진행' ? ' · 진행' : ' 예정') : (ms === '진행' ? '진행' : '-');
+    var amt = (typeof safeNum === 'function') ? safeNum(g('totalAmount') || g('amount') || 0) : Number(g('totalAmount') || g('amount') || 0);
+    var cd = String(g('contractDate') || '').trim();
+    var contract = st === '계약' ? '<b style="color:#047857">계약 완료</b>' + (cd ? ' · ' + esc(cd) : '') + (amt > 0 ? ' · <b>' + amt.toLocaleString() + '원</b>' : '') : '-';
+    var asg = (typeof formatPortalDate === 'function' && typeof getAssignmentPortalTime === 'function') ? formatPortalDate(getAssignmentPortalTime(d)) : '-';
+    var row = function(k, v){ return '<div style="display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed #e2e8f0;font-size:14px"><span style="color:#64748b">' + k + '</span><span style="text-align:right">' + v + '</span></div>'; };
+    var el = document.getElementById('pl-card');
+    if (!el) { el = document.createElement('div'); el.id = 'pl-card'; document.body.appendChild(el); }
+    el.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+    el.innerHTML = '<div style="width:100%;max-width:420px;background:#fff;border-radius:18px;padding:20px 22px 16px;box-shadow:0 24px 60px rgba(15,23,42,.25)">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-size:18px;font-weight:900;color:#0f172a">' + esc(g('company') || '-') + '</div>' +
+      '<button type="button" id="pl-card-x" style="border:none;background:#f1f5f9;border-radius:10px;width:32px;height:32px;font-size:16px;cursor:pointer">✕</button></div>' +
+      row('담당 팀장', '<b>' + esc(g('member') || '-') + '</b>') +
+      row('받은 날 / 배정일', esc(g('date') || '-') + ' / ' + esc(asg)) +
+      row('통화', call) +
+      row('진행 단계', pm.label === '-' ? '-' : '<span class="badge ' + esc(pm.badge) + '">' + esc(pm.label) + '</span>') +
+      row('미팅', meet) +
+      row('계약', contract) +
+      '<div style="font-size:11.5px;color:#94a3b8;margin-top:10px;text-align:center">읽기 전용 · 진행 현황 요약입니다</div></div>';
+    var close = function(){ el.style.display = 'none'; el.innerHTML = ''; };
+    document.getElementById('pl-card-x').addEventListener('click', close);
+    el.onclick = function(e){ if (e.target === el) close(); };
+  }
+  function wrapOpen(){
+    if (typeof window.openDBModal !== 'function' || window.openDBModal.__pl) return false;
+    var _o = window.openDBModal;
+    var w = function(id){ if (window.isExternalPortal) { card(id); return; } return _o.apply(this, arguments); };
+    w.__pl = true; window.openDBModal = w; return true;
+  }
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') { var c = document.getElementById('pl-card'); if (c && c.style.display !== 'none') { c.style.display = 'none'; c.innerHTML = ''; } } });
+
+  wrapBoot(); wrapOpen(); wrapCopy(); wrapRender();
+  function retry(){ var a = wrapBoot(), b = wrapOpen(), c = wrapCopy(), d = wrapRender();
+    if (!(window.bootExternalPortalIfRequested.__pl && window.openDBModal.__pl && window.copyExternalLink.__pl && window.renderExternalDB.__pl)) setTimeout(retry, 300); }
+  retry();
 })();
 </script>
 </body>
