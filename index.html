@@ -23145,7 +23145,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.00';
+  var VER35='v35.4.01';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23162,7 +23162,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.00';
+  var VER35='v35.4.01';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -24078,7 +24078,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
       '<input type="text" class="auth-input" id="tm-ref" list="tm-ref-list" autocomplete="off" value="' + esc(u.referrer || '') + '" placeholder="도입자 이름">' +
       '<datalist id="tm-ref-list">' + names.map(function(n){ return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
       '<div id="tm-preview" style="font-size:12.5px;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:6px 0 4px;color:#334155">DB 건수 확인 중…</div>' +
-      '<div style="font-size:12px;color:#b45309;line-height:1.6;margin:4px 2px 2px">⚠️ 이동 뒤 이 팀장은 <b>로그아웃 → 다시 로그인</b>해야 새 팀으로 보입니다.<br>⚠️ 이 팀장의 지난 계약·실적도 새 팀 소속으로 집계됩니다.</div>' +
+      '<div id="tm-warn" style="display:none;font-size:12px;color:#b45309;line-height:1.6;margin:4px 2px 2px">⚠️ 이동 뒤 이 팀장은 <b>로그아웃 → 다시 로그인</b>해야 새 팀으로 보입니다.<br>⚠️ 이 팀장의 지난 계약·실적도 새 팀 소속으로 집계됩니다.</div>' +
       '<div class="modal-buttons"><button class="btn-mini btn-toggle" id="tm-cancel">취소</button><button class="btn-mini btn-edit" id="tm-go">이동하기</button></div>'
     );
     document.getElementById('tm-cancel').addEventListener('click', hideModal);
@@ -24090,7 +24090,8 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
     } catch(_e) {}
     function paint(){
       var t = document.getElementById('tm-team').value;
-      if (t === u.team) { pv.innerHTML = '팀은 그대로 · 도입자만 바뀝니다 (DB 이동 없음)'; return; }
+      var warn = document.getElementById('tm-warn'); if (warn) warn.style.display = (t === u.team) ? 'none' : '';  /* v35.4.01: 경고는 팀을 바꿀 때만 */
+      if (t === u.team) { pv.innerHTML = '👉 <b>옮길 팀</b>을 고르면 ' + esc(u.name) + ' 팀장의 ' + esc(u.team || '') + ' 소속 DB ' + (dbCount == null ? '전부가' : '<b>' + dbCount + '건</b>이') + ' 함께 옮겨집니다.<br><span style="color:#64748b">지금은 같은 팀이라 도입자만 바뀝니다 (DB 이동 없음)</span>'; return; }  /* v35.4.01: 첫 안내 문구 */
       pv.innerHTML = '<b>' + esc(u.team || '-') + ' → ' + esc(t) + '</b><br>' + esc(u.name) + ' 팀장의 ' + esc(u.team || '') + ' 소속 DB ' + (dbCount == null ? '전부' : '<b>' + dbCount + '건</b>') + '도 함께 ' + esc(t) + '으로 옮겨집니다.<br><span style="color:#64748b">이동 내용은 기록으로 남아 필요하면 되돌릴 수 있습니다.</span>';
     }
     document.getElementById('tm-team').addEventListener('change', paint); paint();
