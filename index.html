@@ -14180,11 +14180,44 @@ window.prettifyPartnerLabel = prettifyPartnerLabel;
 
 // 비교용 key: 소문자 + 법인격 표기 제거 + 영숫자/한글 외 전부 제거
 //   "윤종욱db" / "윤종욱DB" / "윤종욱 DB" → 모두 "윤종욱db"
+/* v35.3.97 [대장 승인 2026-12-07] 입력 법칙 추가 — '민웅기팀장 / 민웅기 팀장 / 민웅기 팀장님'을 한 제휴처로
+   ① 전각·㈜ 같은 모양 차이 통일(NFKC) ② 소문자 ③ 법인 표기 무시((주)·(유)·(사)·주식회사·유한회사·사단/재단법인·corp·inc·ltd·co)
+   ④ 띄어쓰기·특수문자 무시 ⑤ 끝에 붙은 호칭·직함(님·팀장·대표…)과 꼬리말(db·디비·소개·추천·제공) 무시 — 2글자 미만이 남으면 지우지 않음
+   ★ 서버 함수 public.partner_key 와 한 글자도 다르지 않게 맞춰 둠(외부업체 링크 건수 = 관리자 화면 건수). 바꿀 땐 둘 다 같이 */
+var __PARTNER_TAILS = ['대표이사','본부장','지점장','센터장','선생님','매니저','팀장','대표','이사','실장','부장','차장','과장','대리','원장','사장','회장','국장','소장','선생','프로','님','씨','디비','db','소개','추천','제공'];
+window.__PARTNER_TAILS = __PARTNER_TAILS;
 function normalizePartnerKey(name){
-  return String(name || '').toLowerCase()
-    .replace(/\(주\)|주식회사|corp\.?|corporation|inc\.?|co\.?|ltd\.?|limited/gi, '')
+  var s = String(name == null ? '' : name);
+  try { s = s.normalize('NFKC'); } catch(_e) {}
+  s = s.toLowerCase()
+    .replace(/\(주\)|\(유\)|\(사\)|주식회사|유한회사|사단법인|재단법인|corporation|corp\.?|inc\.?|ltd\.?|limited|co\.?/g, '')
     .replace(/[^a-z0-9가-힣]/g, '');
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (var i = 0; i < __PARTNER_TAILS.length; i++) {
+      var t = __PARTNER_TAILS[i];
+      if (s.length - t.length >= 2 && s.slice(-t.length) === t) { s = s.slice(0, s.length - t.length); changed = true; break; }
+    }
+  }
+  return s;
 }
+/* v35.3.97: 레코드 모양(화면용 정리본 / 서버에서 바로 온 행)과 상관없이 부가설명·출처·동결을 같은 우선순위로 읽음
+   (normalizeDBRecord 와 동일: raw 우선 → 표준 칸). 외부업체 링크에서 '표준 칸에만 있는 부가설명'이 빠지던 구멍 방지 */
+function __partnerDescOf(d){
+  if (!d) return '';
+  return String((d.raw && d.raw.sourceDesc) || d.sourceDesc || d.source_desc || '');
+}
+function __partnerSourceOf(d){
+  if (!d) return '';
+  return String((d.raw && d.raw.source) || d.source || '');
+}
+function __partnerFrozenOf(d){
+  if (!d) return false;
+  var rf = d.raw && d.raw.isFrozen;
+  return !!(d.is_frozen === true || d.isFrozen === true || rf === true || rf === 'true');
+}
+window.__partnerDescOf = __partnerDescOf; window.__partnerSourceOf = __partnerSourceOf; window.__partnerFrozenOf = __partnerFrozenOf;
 window.normalizePartnerKey = normalizePartnerKey;
 
 // 별칭 맵: 같은 key끼리 묶어 가장 많이 쓰인 표기를 대표 이름으로 채택
@@ -14192,7 +14225,7 @@ function buildPartnerAliasMap(){
   var map = {}, bucket = {};
   var recs = (window.appState && window.appState.records) || [];
   recs.forEach(function(d){
-    var raw = prettifyPartnerLabel(d && d.sourceDesc || '');
+    var raw = prettifyPartnerLabel(__partnerDescOf(d));   /* v35.3.97: d.sourceDesc → raw·표준칸 모두 */
     var key = normalizePartnerKey(raw);
     if(!key || !raw) return;
     if(!bucket[key]) bucket[key] = {};
@@ -14260,7 +14293,10 @@ window.formatPortalDateTime = formatPortalDateTime;
 
 // 유틸 함수 2/8: isExternalPortalRecord (v34.4 line 3821)
 function isExternalPortalRecord(d){
-  return !!(window.isExternalPortal && normalizePartner(d && d.sourceDesc || '') === window.externalPortalPartner);
+  /* v35.3.97: 표기가 조금 달라도(띄어쓰기·님) 같은 제휴처면 열람 — 다른 제휴처는 계속 차단 */
+  if (!window.isExternalPortal) return false;
+  var k = normalizePartnerKey(__partnerDescOf(d));
+  return !!(k && k.length >= 2 && k === normalizePartnerKey(window.externalPortalPartner));
 }
 window.isExternalPortalRecord = isExternalPortalRecord;
 
@@ -14454,11 +14490,12 @@ window.changeExternalPortalPage = changeExternalPortalPage;
 function setupExternalPortal(){
   // v34.4 dbList → v35 appState.records 변환
   var allRecords = (window.appState && window.appState.records) || [];
+  /* v35.3.97 [누락 fix]: ① 부가설명을 raw·표준칸 모두에서 읽음 ② 표기 완전일치 → 같은 제휴처(key) 비교
+     ③ 동결은 표준칸·raw 둘 다 확인 — 관리자 '외부DB 현황'과 같은 기준 */
+  var __portalKey = normalizePartnerKey(window.externalPortalPartner);
   var records = allRecords.filter(function(d){
-    var src = _pgetField(d, 'source');
-    var srcDesc = _pgetField(d, 'sourceDesc');
-    var frozen = _pgetField(d, 'isFrozen');
-    return src === '기타DB' && !frozen && normalizePartner(srcDesc || '') === window.externalPortalPartner;
+    if (!__portalKey || __portalKey.length < 2) return false;
+    return __partnerSourceOf(d) === '기타DB' && !__partnerFrozenOf(d) && normalizePartnerKey(__partnerDescOf(d)) === __portalKey;
   });
   
   if(!window.externalPortalPartner || records.length === 0){
@@ -14669,6 +14706,8 @@ async function bootExternalPortalIfRequested(){
   try {
     var qp = normalizePartner(getQueryParam('partner'));
     if(!qp) return false;  // partner 파라미터 없으면 정상 로그인 흐름
+    /* v35.3.97: 비교 key가 2글자 미만(예: '(주)', '님')이면 링크로 인정하지 않음 — 서버 함수도 같은 기준 */
+    if(normalizePartnerKey(qp).length < 2) return false;
     
     console.log('[bootExternalPortal] partner 감지:', qp);
     
@@ -14700,6 +14739,7 @@ async function bootExternalPortalIfRequested(){
     });
     
     console.log('[bootExternalPortal] ' + window.appState.records.length + '건 로드 완료');
+    window.partnerAliasMapCache = null;   /* v35.3.97: 받은 DB 기준으로 대표 표기 다시 계산(빈 상태로 고정되던 것 방지) */
     
     // 외부 포털 모드 활성화
     window.externalPortalPartner = qp;
@@ -14772,7 +14812,7 @@ function renderExternalDB(){
     extDBs = dbList.filter(function(d){
       if(isGoalRecord(d)) return false;
       if(d.source !== '기타DB' || d.isFrozen) return false;
-      if(!(d.sourceDesc || '').trim()) return false;
+      if(!(__partnerDescOf(d) || '').trim()) return false;   /* v35.3.97: d.sourceDesc → raw·표준칸 */
       var p = parseDBDate(d.date);
       if(fy !== 'all' && p.year !== parseInt(fy, 10)) return false;
       if(fm !== 'all' && p.month !== parseInt(fm, 10)) return false;
@@ -14781,8 +14821,8 @@ function renderExternalDB(){
     groups = {};
     extDBs.forEach(function(d){
       // v35.2.84: 단순 trim → normalizePartner (윤종욱db/윤종욱DB 같은 업체로 통합)
-      var key = normalizePartner(d.sourceDesc || '');
-      if(!key) key = (d.sourceDesc || '').trim();
+      var key = normalizePartner(__partnerDescOf(d));   /* v35.3.97 */
+      if(!key) key = __partnerDescOf(d).trim();
       if(!groups[key]) groups[key] = { total: 0, callAttempt: 0, callDone: 0, meet: 0, prospect: 0, contract: 0, end: 0, rev: 0, items: [] };
       var g = groups[key];
       var st = (d.status || '선택').trim();
@@ -23087,7 +23127,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.96';
+  var VER35='v35.3.98';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23104,7 +23144,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.3.96';
+  var VER35='v35.3.98';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -23880,6 +23920,191 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
      이 파일 맨 뒤에서 등록한 이 리스너가 더 나중에 실행돼 '가장 바깥'이 된다. */
   if (document.readyState !== 'loading') applyGuards();
   else document.addEventListener('DOMContentLoaded', applyGuards);
+})();
+</script>
+<script>
+/* ============================================================
+   v35.3.97 [대장 승인 2026-12-07 · 제안 A] DB 부가설명 — 기존 제휴처 이름 추천 + 같은 곳 안내
+   - 칸을 누르면 지금 보이는 DB의 제휴처(기타DB 부가설명)를 많이 쓴 순으로 추천 목록에 띄움
+   - 적는 동안: 기존 제휴처와 같은 곳으로 묶이면 그 이름을, 처음 보는 이름이면 '새 제휴처' 안내
+   - 적은 글자는 절대 바꾸지 않음(안내만). 외부업체 링크 화면에서는 동작 안 함. 기존 코드 0줄 수정
+   ============================================================ */
+(function(){
+  'use strict';
+  function groups(){
+    var lists = [((window.appState && window.appState.records) || []), (window.__crossShareCache || []), (window.__jointCache || [])];
+    var seen = {}, bucket = {};
+    lists.forEach(function(arr){
+      (arr || []).forEach(function(d){
+        if (!d || seen[d.id]) return; seen[d.id] = 1;
+        if (typeof __partnerSourceOf !== 'function' || __partnerSourceOf(d) !== '기타DB') return;
+        var label = (typeof prettifyPartnerLabel === 'function') ? prettifyPartnerLabel(__partnerDescOf(d)) : String(__partnerDescOf(d)).trim();
+        var key = normalizePartnerKey(label);
+        if (!label || !key || key.length < 2) return;
+        var b = bucket[key] || (bucket[key] = { n: 0, labels: {} });
+        b.n++; b.labels[label] = (b.labels[label] || 0) + 1;
+      });
+    });
+    return Object.keys(bucket).map(function(k){
+      var b = bucket[k], best = '', bc = -1;
+      Object.keys(b.labels).forEach(function(l){ var c = b.labels[l]; if (c > bc || (c === bc && l.length > best.length)) { best = l; bc = c; } });
+      return { key: k, label: best, n: b.n };
+    }).sort(function(a, b){ return b.n - a.n || a.label.localeCompare(b.label); });
+  }
+  function esc(t){ var d = document.createElement('div'); d.textContent = String(t == null ? '' : t); return d.innerHTML; }
+  function hintEl(input){
+    var h = document.getElementById('source-desc-hint');
+    if (!h) {
+      h = document.createElement('div'); h.id = 'source-desc-hint';
+      h.style.cssText = 'font-size:11.5px;margin-top:5px;line-height:1.45;color:#64748b';
+      input.parentNode.appendChild(h);
+    }
+    return h;
+  }
+  function fill(input){
+    var dl = document.getElementById('dl-source-desc');
+    if (!dl) { dl = document.createElement('datalist'); dl.id = 'dl-source-desc'; document.body.appendChild(dl); }
+    var g = groups(); input.__pg = g;
+    dl.innerHTML = g.slice(0, 60).map(function(x){ return '<option value="' + esc(x.label) + '">' + esc(x.n + '건') + '</option>'; }).join('');
+    input.setAttribute('list', 'dl-source-desc');
+    input.setAttribute('autocomplete', 'off');
+  }
+  function hint(input){
+    var h = hintEl(input), v = String(input.value || '').trim();
+    if (!v) { h.innerHTML = ''; return; }
+    var k = normalizePartnerKey(v), g = input.__pg || [];
+    var hit = null; for (var i = 0; i < g.length; i++) { if (g[i].key === k) { hit = g[i]; break; } }
+    if (hit && hit.label === ((typeof prettifyPartnerLabel === 'function') ? prettifyPartnerLabel(v) : v)) { h.innerHTML = '<span style="color:#059669">✔ 기존 제휴처 「' + esc(hit.label) + '」 (' + hit.n + '건)</span>'; return; }
+    if (hit) { h.innerHTML = '<span style="color:#2563eb">🔗 기존 제휴처 「<b>' + esc(hit.label) + '</b>」(' + hit.n + '건)와 같은 곳으로 묶입니다</span>'; return; }
+    h.innerHTML = g.length ? '<span style="color:#b45309">🆕 처음 보는 제휴처입니다 — 기존 이름이면 목록에서 골라 주세요</span>' : '';
+  }
+  function isTarget(e){ return e && e.target && e.target.id === 'input-source-desc' && !window.isExternalPortal; }
+  document.addEventListener('focusin', function(e){ if (!isTarget(e)) return; try { fill(e.target); hint(e.target); } catch(_e){ console.warn('[부가설명 추천]', _e); } });
+  document.addEventListener('input', function(e){ if (!isTarget(e)) return; try { hint(e.target); } catch(_e){} });
+  /* 다른 DB를 열면 지난 안내가 남지 않게 — 칸 값이 바뀌어 있으면 안내 비움 */
+  document.addEventListener('focusout', function(e){ if (!isTarget(e)) return; var h = document.getElementById('source-desc-hint'); if (h) setTimeout(function(){ if (document.activeElement !== e.target) h.innerHTML = ''; }, 200); });
+})();
+</script>
+<script>
+/* ============================================================
+   v35.3.98 [대장 승인 2026-12-07] 팀원 관리 — 🔀 팀 이동 (사람 + DB 함께 · 이동 기록 남김)
+   - 버튼은 시스템관리자·BM 화면의 '팀장(member)' 줄에만 보임 (대장 결정: 시스템관리자+BM)
+   - 실제 이동은 서버 함수 admin_move_member 가 한 번에 처리(직원명단 팀·도입자 + 그 팀장의 현재 팀 DB 전부 + 기록)
+     → 서버에서도 시스템관리자·BM·승인된 팀장·도입자 이름 일치를 다시 확인
+   - 편집 창의 '이름' 칸 잠금 (이름이 바뀌면 그 사람 DB 연결이 끊어짐 — 대장 승인)
+   - 기존 함수는 감싸기만 함(renderUserRow·editUser) — 기존 코드 0줄 수정
+   ============================================================ */
+(function(){
+  'use strict';
+  window.__tmUsers = window.__tmUsers || {};
+  function canMove(){ var me = window.currentUser || {}; return me.role === 'system_admin' || me.role === 'branch_manager'; }
+  function esc(t){ return (typeof escapeHtml === 'function') ? escapeHtml(String(t == null ? '' : t)) : String(t == null ? '' : t); }
+  var TEAMS = ['1팀','2팀','3팀','4팀'];
+
+  /* ① 팀장 줄에 [🔀 팀 이동] 버튼 끼워 넣기 */
+  function wrapRow(){
+    if (typeof window.renderUserRow !== 'function' || window.renderUserRow.__tm) return false;
+    var _prev = window.renderUserRow;
+    var w = function(u){
+      var html = _prev.apply(this, arguments);
+      try {
+        if (u && u.id) window.__tmUsers[u.id] = u;
+        if (u && u.role === 'member' && canMove()) {
+          var btn = '<button class="btn-mini btn-toggle btn-team-move" data-tm-uid="' + esc(u.id) + '" title="사람과 DB를 함께 다른 팀으로">🔀 팀 이동</button>';
+          var anchor = '<button class="btn-mini btn-reset">';
+          if (html.indexOf(anchor) >= 0) html = html.replace(anchor, btn + anchor);
+        }
+      } catch(_e) {}
+      return html;
+    };
+    w.__tm = true; window.renderUserRow = w; return true;
+  }
+
+  /* ② 편집 창 이름 칸 잠금 */
+  function wrapEdit(){
+    if (typeof window.editUser !== 'function' || window.editUser.__tm) return false;
+    var _prevE = window.editUser;
+    var e = function(u){
+      var r = _prevE.apply(this, arguments);
+      try {
+        var nm = document.getElementById('edit-name');
+        if (nm) {
+          nm.readOnly = true; nm.style.background = '#f1f5f9'; nm.style.color = '#64748b';
+          if (!document.getElementById('edit-name-lock')) {
+            var tip = document.createElement('div'); tip.id = 'edit-name-lock';
+            tip.style.cssText = 'font-size:12px;color:#64748b;margin:-2px 2px 8px';
+            tip.textContent = '🔒 이름은 잠겨 있습니다 — 이름이 바뀌면 이 사람의 DB 연결이 끊어집니다';
+            nm.parentNode.insertBefore(tip, nm.nextSibling);
+          }
+        }
+      } catch(_e) {}
+      return r;
+    };
+    e.__tm = true; window.editUser = e; return true;
+  }
+
+  /* ③ 팀 이동 창 */
+  async function openMove(uid){
+    var u = window.__tmUsers[uid]; if (!u) return;
+    if (!canMove()) { if (typeof showToast === 'function') showToast('팀 이동은 시스템관리자·BM만 할 수 있습니다', 'warning'); return; }
+    var names = Object.keys(window.__tmUsers).map(function(k){ return window.__tmUsers[k]; })
+      .filter(function(x){ return x && x.status === 'approved' && x.name !== u.name; })
+      .map(function(x){ return x.name; }).sort();
+    var opts = TEAMS.map(function(t){ return '<option value="' + t + '"' + (t === u.team ? ' selected' : '') + '>' + t + (t === u.team ? ' (현재)' : '') + '</option>'; }).join('');
+    showModal(
+      '<div class="modal-title">🔀 팀 이동 — ' + esc(u.name) + '</div>' +
+      '<div style="font-size:13px;color:#475569;margin:0 2px 10px;line-height:1.6">현재: <b>' + esc(u.team || '-') + '</b> · 도입자 <b style="color:#16a34a">' + esc(u.referrer || '없음') + '</b></div>' +
+      '<label style="font-size:12px;font-weight:700;color:#334155">옮길 팀</label>' +
+      '<select class="auth-input" id="tm-team">' + opts + '</select>' +
+      '<label style="font-size:12px;font-weight:700;color:#334155">새 도입자 (비우면 없음)</label>' +
+      '<input type="text" class="auth-input" id="tm-ref" list="tm-ref-list" autocomplete="off" value="' + esc(u.referrer || '') + '" placeholder="도입자 이름">' +
+      '<datalist id="tm-ref-list">' + names.map(function(n){ return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+      '<div id="tm-preview" style="font-size:12.5px;line-height:1.65;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:6px 0 4px;color:#334155">DB 건수 확인 중…</div>' +
+      '<div style="font-size:12px;color:#b45309;line-height:1.6;margin:4px 2px 2px">⚠️ 이동 뒤 이 팀장은 <b>로그아웃 → 다시 로그인</b>해야 새 팀으로 보입니다.<br>⚠️ 이 팀장의 지난 계약·실적도 새 팀 소속으로 집계됩니다.</div>' +
+      '<div class="modal-buttons"><button class="btn-mini btn-toggle" id="tm-cancel">취소</button><button class="btn-mini btn-edit" id="tm-go">이동하기</button></div>'
+    );
+    document.getElementById('tm-cancel').addEventListener('click', hideModal);
+    var pv = document.getElementById('tm-preview');
+    var dbCount = null;
+    try {
+      var cr = await sb.from('db_records').select('id', { count: 'exact', head: true }).eq('member', u.name).eq('team', u.team);
+      if (!cr.error) dbCount = cr.count;
+    } catch(_e) {}
+    function paint(){
+      var t = document.getElementById('tm-team').value;
+      if (t === u.team) { pv.innerHTML = '팀은 그대로 · 도입자만 바뀝니다 (DB 이동 없음)'; return; }
+      pv.innerHTML = '<b>' + esc(u.team || '-') + ' → ' + esc(t) + '</b><br>' + esc(u.name) + ' 팀장의 ' + esc(u.team || '') + ' 소속 DB ' + (dbCount == null ? '전부' : '<b>' + dbCount + '건</b>') + '도 함께 ' + esc(t) + '으로 옮겨집니다.<br><span style="color:#64748b">이동 내용은 기록으로 남아 필요하면 되돌릴 수 있습니다.</span>';
+    }
+    document.getElementById('tm-team').addEventListener('change', paint); paint();
+    document.getElementById('tm-go').addEventListener('click', async function(){
+      var t = document.getElementById('tm-team').value, ref = (document.getElementById('tm-ref').value || '').trim();
+      if (t === u.team && ref === (u.referrer || '')) { showToast('바뀌는 내용이 없습니다', 'warning'); return; }
+      if (!confirm(u.name + ' 팀장을 ' + t + '으로 옮길까요?' + (t !== u.team ? '\n이 팀장의 ' + (u.team || '') + ' 소속 DB도 함께 옮겨집니다.' : '') + '\n도입자: ' + (ref || '없음'))) return;
+      var btn = this; btn.disabled = true; btn.textContent = '이동 중…';
+      try {
+        var r = await sb.rpc('admin_move_member', { p_user_id: u.id, p_new_team: t, p_new_referrer: ref || null });
+        if (r.error) throw r.error;
+        var d = r.data || {};
+        hideModal();
+        showToast('✅ ' + (d.name || u.name) + ' → ' + (d.new_team || t) + (d.moved_dbs ? ' · DB ' + d.moved_dbs + '건 함께 이동' : '') + ' — 본인에게 다시 로그인 안내해 주세요', 'success');
+        if (typeof loadAdminData === 'function') await loadAdminData();
+      } catch(err) {
+        var m = (err && (err.message || err.details)) || String(err);
+        if (/admin_move_member|function .* does not exist|Could not find the function/i.test(m)) m = '서버 준비(SQL)가 아직 안 되어 있습니다 — 관리자에게 문의';
+        showToast('이동 실패: ' + m, 'error');
+        btn.disabled = false; btn.textContent = '이동하기';
+      }
+    });
+  }
+  document.addEventListener('click', function(e){
+    var b = e.target && e.target.closest ? e.target.closest('.btn-team-move') : null;
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    openMove(b.getAttribute('data-tm-uid'));
+  });
+
+  function boot(){ var a = wrapRow(), b = wrapEdit(); if (!(window.renderUserRow && window.renderUserRow.__tm && window.editUser && window.editUser.__tm)) setTimeout(boot, 400); }
+  if (document.readyState !== 'loading') boot(); else document.addEventListener('DOMContentLoaded', boot);
 })();
 </script>
 </body>
