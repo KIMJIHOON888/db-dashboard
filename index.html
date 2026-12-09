@@ -23155,7 +23155,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.02';
+  var VER35='v35.4.03';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23172,7 +23172,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.02';
+  var VER35='v35.4.03';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -24525,6 +24525,10 @@ window.__awardCprRev = __awardCprRev;
         var perf = (typeof getNetRevenueForMember === 'function') ? getNetRevenueForMember(m.name, P.y, P.m, P.isAll) : b.total;
         return { name: m.name, b: b, perf: perf };
       }).filter(function(r){ return r.perf > 0 || r.b.total > 0; }).sort(function(a, b){ return b.perf - a.perf; });
+      /* v35.4.03 [대장 요청]: 평소엔 안 보임 — 실적이 있는데 시상 미적용(또는 일부 계약 제외)인 팀원이 있을 때만 사유 표시 */
+      rows = rows.filter(function(r){ return !r.b.meets || r.b.items.some(function(x){ return !x.ok; }); });
+      if (!rows.length) { host.style.display = 'none'; host.innerHTML = ''; return; }
+      host.style.display = '';
       var body = rows.map(function(r){
         var ex = r.b.items.filter(function(x){ return !x.ok; });
         var status = r.b.meets ? (ex.length ? '<b style="color:#b45309">⚠ 일부 제외</b>' : '<b style="color:#047857">✅ 기준 충족</b>') : '<b style="color:#dc2626">❌ 시상 미적용</b>';
@@ -24537,8 +24541,9 @@ window.__awardCprRev = __awardCprRev;
           + '<td style="padding:6px 8px;white-space:nowrap">' + status + '</td>'
           + '<td style="padding:6px 8px;line-height:1.55">' + (reasons.length ? reasons.join('<br>') : '-') + '</td></tr>';
       }).join('');
-      host.innerHTML = '<div style="font-weight:900;font-size:13.5px;margin-bottom:6px">🎯 시상 기준 · 미적용 사유 <span style="font-weight:600;color:#92400e;font-size:11.5px">(실적 집계와 별개 — 실적은 모든 계약 포함)</span></div>'
-        + '<div style="line-height:1.7;margin-bottom:8px">① 인정 상품: 계약 상품명에 <b>' + R.keywords.map(function(k){ return '[' + k + ']'; }).join('·') + '</b> 중 하나 포함 &nbsp; ② 금액: <b>본인 몫</b>(쉐어·회사 몫 뺀 뒤) 그 달 인정 합계 <b>월납 ' + won(R.minMonthly) + ' 이상</b>'
+      host.innerHTML = '<div style="font-weight:900;font-size:13.5px;margin-bottom:6px">⚠ 시상 미적용 사유</div>'
+        + (P.isAll ? '<div style="margin-bottom:6px;color:#b45309;font-size:11.5px">※ 전체 월 보기는 기간 합계입니다. 시상 판정은 월별로 확인하세요.</div>' : '')
+        + '<div style="display:none">① 인정 상품: 계약 상품명에 <b>' + R.keywords.map(function(k){ return '[' + k + ']'; }).join('·') + '</b> 중 하나 포함 &nbsp; ② 금액: <b>본인 몫</b>(쉐어·회사 몫 뺀 뒤) 그 달 인정 합계 <b>월납 ' + won(R.minMonthly) + ' 이상</b>'
         + '<br>적용: 명예의 전당(60·300·500만원 · 인정 금액 기준) · CPR BOX(인정 금액 ' + won(R.cprPrize) + ' 이상 상품권)'
         + '<br>예정 시상(같은 기준): ' + R.upcoming.map(function(u){ return esc(u.name) + ' <span style="color:#92400e">(' + esc(u.status) + ')</span>'; }).join(' · ')
         + (P.isAll ? '<br><span style="color:#b45309">※ 전체 월 보기에서는 기간 합계로 표시됩니다. 시상 판정은 월별 보기 기준입니다.</span>' : '') + '</div>'
