@@ -2723,7 +2723,7 @@ input, select, textarea { font-family: inherit; }
                 <div style="font-size:22px;font-weight:900;letter-spacing:-.02em">💥 CPR BOX</div>
                 <div style="font-size:13px;opacity:.92;margin-top:4px">재배정 DB 또는 2년 이상 묵은 DB를 계약으로 전환한 실적만 인정됩니다.</div>
               </div>
-              <div style="padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.18);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.25);font-weight:900;font-size:15px">300,000원 이상 달성 시 100,000원 상품권 🎁</div>
+              <div style="padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.18);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.25);font-weight:900;font-size:15px">인정 상품 · 본인 몫 500,000원 이상 달성 시 100,000원 상품권 🎁</div>
             </div>
           </div>
           <div style="padding:16px 20px;border-top:1px dashed rgba(124,45,18,.2);font-size:13px;color:#9a3412;font-weight:800;background:rgba(255,255,255,.6)">죽은 DB를 살린 계약은 일반 계약보다 더 크게 보이도록 강조했습니다. 실적과 건수가 동시에 보입니다.</div>
@@ -6723,7 +6723,7 @@ function renderListPage() {
     {
       const _assignRaw = (d.raw && d.raw.assignedAt) || d.assignedAt
         || (d._supabaseRow && d._supabaseRow.created_at) || (d.raw && d.raw.created_at) || '';
-      const _assignDate = _assignRaw ? String(_assignRaw).slice(0, 10) : '-';
+      const _assignDate = _assignRaw ? __kstDateStr(_assignRaw) : '-';   /* v35.4.02: 한국 날짜 */
       cells.push(`<td style="white-space:nowrap;color:#64748b;font-size:12px">${escapeHtml(_assignDate)}</td>`);
     }
     /* v35.3.63 [쉐어자 컬럼 공통화]: 담당자=원주인(항상), 쉐어자=쉐어받은 팀원. S배지 없음.
@@ -7245,7 +7245,7 @@ function exportToExcel() {
     function _assignDateOf(d) {
       var _raw = (d.raw && d.raw.assignedAt) || d.assignedAt
         || (d._supabaseRow && d._supabaseRow.created_at) || (d.raw && d.raw.created_at) || '';
-      return _raw ? String(_raw).slice(0, 10) : '';
+      return _raw ? __kstDateStr(_raw) : '';   /* v35.4.02: 한국 날짜 */
     }
 
     // 본인 순수실적 계산: 계약 shareList에서 partner===본인 항목 amount 합 (없으면 단독계약은 totalAmount)
@@ -13765,6 +13765,16 @@ function getTodayKST(){
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' });
 }
 window.getTodayKST = getTodayKST;
+/* v35.4.02 [대장 요청]: 저장된 시각(UTC ISO)을 한국 날짜로 — 아침 9시 전 배정이 '어제'로 보이던 문제 */
+function __kstDateStr(v){
+  if (v == null || v === '') return '';
+  var s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return s.slice(0, 10);
+  try { return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Seoul' }); } catch(e) { return s.slice(0, 10); }
+}
+window.__kstDateStr = __kstDateStr;
 
 function _sameDate(a, b){ return _dateOnlyStr(a) === _dateOnlyStr(b); }
 window._sameDate = _sameDate;
@@ -15228,7 +15238,7 @@ function renderAdminDashboard(){
   //   [수정] 검증된 공통 함수로 통일 → 두 통계 100% 일치(철칙6: 기존 로직 재사용).
   var stats = {};
   members.filter(function(m){ return m && isSalesPerson(m); }).forEach(function(m){
-    stats[m.name] = getNetRevenueForMember(m.name, targetYear, targetMonth, isAllMonths);
+    stats[m.name] = (typeof getAwardRevenueForMember === 'function') ? getAwardRevenueForMember(m.name, targetYear, targetMonth, isAllMonths) : getNetRevenueForMember(m.name, targetYear, targetMonth, isAllMonths);   /* v35.4.02: 시상은 인정 상품·본인 몫 기준 */
   });
   var sorted = Object.entries(stats).sort(function(a,b){ return b[1] - a[1]; });
   var r500 = sorted.filter(function(x){ return x[1] >= 5000000; });
@@ -15260,7 +15270,7 @@ function renderAdminDashboard(){
     // v35.1.76 김지훈: cpr 배열도 함께 보존 (1건/2건+ 업체명 링크용)
     var cprStats = members.filter(function(m){ return m && isSalesPerson(m); }).map(function(m){
       var cpr = getCPRContracts(m.name, targetYear, targetMonth, isAllMonths);
-      return {name: m.name, count: cpr.length, rev: cpr.reduce(function(a,c){ return a + safeNum(c.amount); }, 0), contracts: cpr};
+      return {name: m.name, count: cpr.length, rev: (typeof __awardCprRev === 'function') ? __awardCprRev(cpr) : cpr.reduce(function(a,c){ return a + safeNum(c.amount); }, 0), contracts: cpr};   /* v35.4.02: 인정 상품 금액만 */
     }).filter(function(x){ return x.count > 0; }).sort(function(a,b){ return b.rev - a.rev; });
     if(cprStats.length === 0){
       cprEl.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:24px"><div style="font-size:24px;margin-bottom:8px">💗</div>이달 심폐소생 실적이 없습니다</div>';
@@ -15291,7 +15301,7 @@ function renderAdminDashboard(){
         + '<div class="cpr-champion-right">'
         + '<div class="cpr-champion-fw-layer" data-cpr-fw="1"></div>'
         + '<div class="cpr-champion-name">' + champ.name + '</div>'
-        + '<div class="cpr-champion-detail"><span class="cpr-champion-amount">' + champ.rev.toLocaleString() + '원</span><span class="cpr-champion-count">· 심폐소생 ' + champ.count + '건' + (champ.rev >= 300000 ? ' · 🎁 상품권 달성' : '') + '</span></div>'
+        + '<div class="cpr-champion-detail"><span class="cpr-champion-amount">' + champ.rev.toLocaleString() + '원</span><span class="cpr-champion-count">· 심폐소생 ' + champ.count + '건' + (champ.rev >= ((window.AWARD_RULES && window.AWARD_RULES.cprPrize) || 300000) ? ' · 🎁 상품권 달성' : '') + '</span></div>'
         + '<div class="cpr-champion-contracts"><div class="cpr-champion-contracts-label">CPR 계약 건:</div><div class="cpr-champion-contracts-list">' + contractsHTML + '</div></div>'
         + '</div></div>';
       // 진입 시 자동 폭죽 2회 (1초 간격)
@@ -15308,7 +15318,7 @@ function renderAdminDashboard(){
       var cH = '';
       cprStats.forEach(function(c, i){
         var medal = i === 0 ? '👑' : i === 1 ? '🥈' : i === 2 ? '🥉' : '🏅';
-        var hit = c.rev >= 300000;
+        var hit = c.rev >= ((window.AWARD_RULES && window.AWARD_RULES.cprPrize) || 300000);   /* v35.4.02: 50만 */
         cH += '<div style="display:flex;justify-content:space-between;padding:12px 14px;border:1px solid ' + (hit ? '#fdba74' : '#e2e8f0') + ';background:' + (hit ? 'linear-gradient(135deg,#fff7ed,#ffffff)' : '#fff') + ';border-radius:14px;align-items:center;margin-bottom:10px">'
           + '<div><div onclick="triggerCPRFireworks(\''+c.name+'\',event)" style="font-weight:900;color:#111827;cursor:pointer">'+medal+' '+c.name+'</div><div style="font-size:12px;color:#64748b;margin-top:4px">심폐소생 '+c.count+'건</div></div>'
           + '<div style="text-align:right"><div style="font-weight:900;font-size:18px;color:' + (hit ? '#ea580c' : '#2563eb') + '">'+c.rev.toLocaleString()+'원</div><div style="font-size:11px;color:' + (hit ? '#c2410c' : '#94a3b8') + '">' + (hit ? '🎁 상품권 달성' : '기준 미달') + '</div></div>'
@@ -21435,7 +21445,7 @@ window.__buildDupBodyHtml = function(dup, reason, isMine){
   var d = dup || {};
   var _team = _v(d.team), _member = _v(d.member);
   var _status = _v(d.status || (d.raw && d.raw.status));
-  var _asgn = String(d.assigned_at||'').slice(0,10);
+  var _asgn = __kstDateStr(d.assigned_at);   /* v35.4.02: 한국 날짜 */
   var _recv = String(d.recv_date||'').slice(0,10);
 
   var html = '<div style="background:#f8fafc;border-radius:10px;padding:14px 16px;margin-bottom:12px;line-height:1.75">'
@@ -23145,7 +23155,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.01';
+  var VER35='v35.4.02';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23162,7 +23172,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.01';
+  var VER35='v35.4.02';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -23779,7 +23789,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
       /* RPC 경로일 때만 추가로 보이는 진행 정보 (직접조회 폴백에서는 기존과 동일하게 생략) */
       var _extra='';
       if(d.__viaRpc){
-        var _asg=String(d.assigned_at||'').slice(0,10), _rcv=String(d.recv_date||'').slice(0,10);
+        var _asg=__kstDateStr(d.assigned_at), _rcv=String(d.recv_date||'').slice(0,10);   /* v35.4.02: 배정일 한국 날짜 */
         var _mdt=String(d.meet_date||'').slice(0,10), _rdt=String(d.recall_date||'').slice(0,10);
         _extra='<div style="font-size:12px;color:#475569;margin-bottom:10px;line-height:1.7">'
           +'배정일: <b>'+esc(_asg||'-')+'</b> &nbsp;|&nbsp; 접수일: <b>'+esc(_rcv||'-')+'</b><br>'
@@ -23969,6 +23979,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
       return { key: k, label: best, n: b.n };
     }).sort(function(a, b){ return b.n - a.n || a.label.localeCompare(b.label); });
   }
+  window.__partnerGroups = groups;   /* v35.4.02: 추천 목록 관리 창에서 같은 목록 사용 */
   function esc(t){ var d = document.createElement('div'); d.textContent = String(t == null ? '' : t); return d.innerHTML; }
   function hintEl(input){
     var h = document.getElementById('source-desc-hint');
@@ -23983,7 +23994,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
     var dl = document.getElementById('dl-source-desc');
     if (!dl) { dl = document.createElement('datalist'); dl.id = 'dl-source-desc'; document.body.appendChild(dl); }
     var g = groups(); input.__pg = g;
-    dl.innerHTML = g.slice(0, 60).map(function(x){ return '<option value="' + esc(x.label) + '">' + esc(x.n + '건') + '</option>'; }).join('');
+    dl.innerHTML = g.filter(function(x){ return !(window.__partnerHiddenKeys || {})[x.key]; }).slice(0, 60).map(function(x){   /* v35.4.02: 팀에서 숨긴 이름 제외 */ return '<option value="' + esc(x.label) + '">' + esc(x.n + '건') + '</option>'; }).join('');
     input.setAttribute('list', 'dl-source-desc');
     input.setAttribute('autocomplete', 'off');
   }
@@ -24388,6 +24399,329 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
   function install(){ var ok = wrap(); catchUp(); if (!ok) setTimeout(install, 400); }
   if (document.readyState !== 'loading') install(); else document.addEventListener('DOMContentLoaded', install);
   setTimeout(catchUp, 1500); setTimeout(catchUp, 4000);
+})();
+</script>
+<script>
+/* ============================================================
+   v35.4.02 [대장 결정 2026-12-09] 시상 기준 강화 (통합 관제탑 · 실적 집계와 별개)
+   - 시상 인정 = 계약 상품명에 [종신]·[경정]·[경영인]·[정기보험] 중 하나가 들어간 계약만
+   - 금액 = 본인 몫(쉐어·회사 몫 뺀 뒤) · 그 달 인정 합계 월납 50만원 이상이어야 시상 기준 충족
+   - 명예의 전당(60·300·500만)·CPR BOX(50만 · 상품권)에 적용 / 실적 레이스·성과표·KPI 등 '실적'은 그대로 전부 포함
+   - 예정 시상(연속계상 시상 · 매달 첫 계약 시상)은 기준만 등록 (화면 계산 없음)
+   ============================================================ */
+window.AWARD_RULES = {
+  minMonthly: 500000,
+  keywords: ['종신', '경정', '경영인', '정기보험'],
+  cprPrize: 500000,
+  upcoming: [
+    { key: 'streak', name: '연속계상 시상', status: '준비 중 — 기준만 등록' },
+    { key: 'firstContract', name: '매달 첫 계약 시상', status: '준비 중 — 기준만 등록' }
+  ]
+};
+function isAwardProduct(product){
+  var p = String(product == null ? '' : product).replace(/\s+/g, '');
+  if (!p) return false;
+  return window.AWARD_RULES.keywords.some(function(k){ return p.indexOf(k) >= 0; });
+}
+window.isAwardProduct = isAwardProduct;
+function __awardReason(product){
+  var p = String(product == null ? '' : product).trim();
+  if (!p) return '상품 미입력';
+  return '상품 「' + p + '」 — 인정 상품 아님';
+}
+/* 본인 몫 계약 목록 (실적 집계 getGrossOwnRevenue + getGrossShareRevenue 와 같은 범위) */
+function getAwardBreakdown(memberName, y, m, isAll){
+  var items = [];
+  var recs = ((window.appState && window.appState.records) || []).slice();
+  try {
+    var seen = {}; recs.forEach(function(r){ if (r) seen[String(r.id)] = 1; });
+    (window.__crossShareCache || []).forEach(function(r){ if (r && !seen[String(r.id)]) { seen[String(r.id)] = 1; recs.push(r); } });
+  } catch(_e) {}
+  recs.forEach(function(d){
+    if (!d) return;
+    var owner = d.member || (d.raw && d.raw.member);
+    var frozen = d.isFrozen || d.is_frozen || (d.raw && d.raw.isFrozen);
+    if (frozen) return;
+    if (owner === memberName) {
+      if (!isContractStatus(d.status)) return;
+      getDBContracts(d).forEach(function(c){
+        if (!c || c.isLapsed) return;
+        var cd = c.date || d.contractDate || d.date;
+        if (!ymMatch(cd, y, m, isAll)) return;
+        var prod = c.product || d.product || '';
+        items.push({ id: d.id, company: d.company || '', product: prod, amount: __safeNum(c.amount || c.totalAmount || 0), share: false, date: cd, ok: isAwardProduct(prod) });
+      });
+    } else {
+      var st = d.status || (d.raw && d.raw.status);
+      if (st !== '계약' && st !== '청철/실효') return;
+      getDBContracts(d).forEach(function(c){
+        if (!c || c.isLapsed || !Array.isArray(c.shareList)) return;
+        var cd = c.date || (d.raw && d.raw.contractDate) || d.contractDate || d.date || '';
+        if (!ymMatch(cd, y, m, isAll)) return;
+        var amt = 0;
+        c.shareList.forEach(function(s){ if (s && s.partner === memberName) amt += __safeNum(s.amount || 0); });
+        if (amt <= 0) return;
+        var prod = c.product || d.product || '';
+        items.push({ id: d.id, company: d.company || '', product: prod, amount: amt, share: true, owner: owner, date: cd, ok: isAwardProduct(prod) });
+      });
+    }
+  });
+  var eligible = 0, total = 0;
+  items.forEach(function(x){ total += x.amount; if (x.ok) eligible += x.amount; });
+  return { items: items, total: total, eligible: eligible, meets: eligible >= window.AWARD_RULES.minMonthly };
+}
+window.getAwardBreakdown = getAwardBreakdown;
+function getAwardRevenueForMember(memberName, y, m, isAll){
+  return getAwardBreakdown(memberName, y, m, isAll).eligible;
+}
+window.getAwardRevenueForMember = getAwardRevenueForMember;
+/* CPR: 기존 CPR 판정(getCPRContracts) 그대로 + 인정 상품 계약만 금액에 넣음 */
+function __awardCprEligible(entry){
+  var d = ((window.appState && window.appState.records) || []).find(function(r){ return r && String(r.id) === String(entry.id); });
+  if (!d) return false;
+  if (isAwardProduct(d.product)) return true;
+  return (getDBContracts(d) || []).some(function(c){ return c && !c.isLapsed && isAwardProduct(c.product); });
+}
+window.__awardCprEligible = __awardCprEligible;
+function __awardCprRev(cpr){
+  return (cpr || []).reduce(function(a, c){ return a + (__awardCprEligible(c) ? (parseInt(String(c.amount).replace(/,/g, '')) || 0) : 0); }, 0);
+}
+window.__awardCprRev = __awardCprRev;
+
+(function(){
+  'use strict';
+  function esc(t){ return (typeof escapeHtml === 'function') ? escapeHtml(String(t == null ? '' : t)) : String(t == null ? '' : t); }
+  function won(n){ return (Number(n) || 0).toLocaleString() + '원'; }
+  function period(){
+    var ys = document.getElementById('admin-stat-year'), ms = document.getElementById('admin-stat-month');
+    var now = new Date();
+    var y = ys && ys.value ? parseInt(ys.value, 10) : now.getFullYear();
+    var mv = ms ? ms.value : String(now.getMonth() + 1);
+    var isAll = (mv === 'all' || mv === '' || mv == null);
+    return { y: y, m: isAll ? (now.getMonth() + 1) : parseInt(mv, 10), isAll: isAll };
+  }
+  function members(){
+    var list = (window.appState && (window.appState.members || window.appState.users)) || window.__dashMembers || [];
+    if (!list || !list.length) {
+      var names = {};
+      ((window.appState && window.appState.records) || []).forEach(function(d){ if (d && d.member) names[d.member] = 1; });
+      list = Object.keys(names).map(function(n){ return { name: n, role: 'member' }; });
+    }
+    return list.filter(function(m){ return m && m.name && (typeof isSalesPerson !== 'function' || isSalesPerson(m)); });
+  }
+  function panel(){
+    try {
+      var grid = document.querySelector('#view-dashboard .dashboard-honor-grid') || document.querySelector('.dashboard-honor-grid');
+      if (!grid) return;
+      var host = document.getElementById('award-rule-panel');
+      if (!host) {
+        host = document.createElement('div'); host.id = 'award-rule-panel';
+        host.style.cssText = 'margin-top:12px;border:1px dashed #f59e0b;border-radius:14px;background:#fffbeb;padding:12px 14px;font-size:12.5px;color:#78350f';
+        grid.parentNode.insertBefore(host, grid.nextSibling);
+      }
+      var P = period(), R = window.AWARD_RULES;
+      var rows = members().map(function(m){
+        var b = getAwardBreakdown(m.name, P.y, P.m, P.isAll);
+        var perf = (typeof getNetRevenueForMember === 'function') ? getNetRevenueForMember(m.name, P.y, P.m, P.isAll) : b.total;
+        return { name: m.name, b: b, perf: perf };
+      }).filter(function(r){ return r.perf > 0 || r.b.total > 0; }).sort(function(a, b){ return b.perf - a.perf; });
+      var body = rows.map(function(r){
+        var ex = r.b.items.filter(function(x){ return !x.ok; });
+        var status = r.b.meets ? (ex.length ? '<b style="color:#b45309">⚠ 일부 제외</b>' : '<b style="color:#047857">✅ 기준 충족</b>') : '<b style="color:#dc2626">❌ 시상 미적용</b>';
+        var reasons = [];
+        ex.forEach(function(x){ reasons.push(esc(x.company || '(업체명 없음)') + ' ' + won(x.amount) + (x.share ? '(쉐어)' : '') + ' — ' + esc(__awardReason(x.product))); });
+        if (!r.b.meets) reasons.push('인정 합계 ' + won(r.b.eligible) + ' — 본인 몫 월납 ' + won(R.minMonthly) + ' 미만');
+        return '<tr><td style="padding:6px 8px;font-weight:800;white-space:nowrap">' + esc(r.name) + '</td>'
+          + '<td style="padding:6px 8px;text-align:right;white-space:nowrap">' + won(r.perf) + '</td>'
+          + '<td style="padding:6px 8px;text-align:right;white-space:nowrap;font-weight:800">' + won(r.b.eligible) + '</td>'
+          + '<td style="padding:6px 8px;white-space:nowrap">' + status + '</td>'
+          + '<td style="padding:6px 8px;line-height:1.55">' + (reasons.length ? reasons.join('<br>') : '-') + '</td></tr>';
+      }).join('');
+      host.innerHTML = '<div style="font-weight:900;font-size:13.5px;margin-bottom:6px">🎯 시상 기준 · 미적용 사유 <span style="font-weight:600;color:#92400e;font-size:11.5px">(실적 집계와 별개 — 실적은 모든 계약 포함)</span></div>'
+        + '<div style="line-height:1.7;margin-bottom:8px">① 인정 상품: 계약 상품명에 <b>' + R.keywords.map(function(k){ return '[' + k + ']'; }).join('·') + '</b> 중 하나 포함 &nbsp; ② 금액: <b>본인 몫</b>(쉐어·회사 몫 뺀 뒤) 그 달 인정 합계 <b>월납 ' + won(R.minMonthly) + ' 이상</b>'
+        + '<br>적용: 명예의 전당(60·300·500만원 · 인정 금액 기준) · CPR BOX(인정 금액 ' + won(R.cprPrize) + ' 이상 상품권)'
+        + '<br>예정 시상(같은 기준): ' + R.upcoming.map(function(u){ return esc(u.name) + ' <span style="color:#92400e">(' + esc(u.status) + ')</span>'; }).join(' · ')
+        + (P.isAll ? '<br><span style="color:#b45309">※ 전체 월 보기에서는 기간 합계로 표시됩니다. 시상 판정은 월별 보기 기준입니다.</span>' : '') + '</div>'
+        + (rows.length ? '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:#fff;border-radius:10px;font-size:12px">'
+          + '<thead><tr style="background:#fef3c7"><th style="padding:6px 8px;text-align:left">팀원</th><th style="padding:6px 8px;text-align:right">실적(전체)</th><th style="padding:6px 8px;text-align:right">시상 인정</th><th style="padding:6px 8px;text-align:left">판정</th><th style="padding:6px 8px;text-align:left">미적용 사유</th></tr></thead>'
+          + '<tbody>' + body + '</tbody></table></div>' : '<div style="color:#92400e">이 기간 실적이 없습니다.</div>');
+    } catch(e) { console.warn('[시상 기준 패널]', e); }
+  }
+  window.__renderAwardPanel = panel;
+  function wrap(){
+    if (typeof window.renderAdminDashboard !== 'function') return false;
+    if (window.renderAdminDashboard.__award) return true;
+    var _p = window.renderAdminDashboard;
+    var w = function(){ var r = _p.apply(this, arguments); try { panel(); } catch(_e) {} return r; };
+    w.__award = true; window.renderAdminDashboard = w; return true;
+  }
+  if (!wrap()) { if (document.readyState !== 'loading') setTimeout(wrap, 0); else document.addEventListener('DOMContentLoaded', wrap); }
+})();
+</script>
+<script>
+/* ============================================================
+   v35.4.02 [대장 요청 2026-12-09] 새 DB 배정 알림 안전장치
+   - 실시간 알림(바로 뜸)은 그대로 두고, 실시간 연결이 말없이 끊겨도 놓치지 않게
+     화면을 보고 있는 팀장은 1분마다 '나에게 새로 배정된 DB'를 가볍게 한 번 더 확인 (번호·배정 표시만 조회)
+   - 실시간 알림이 이미 처리한 DB는 다시 알리지 않음(이미 목록에 있음) · 직접 등록한 DB는 알리지 않음(기존과 같은 기준)
+   - 관리자(SM·BM·시스템관리자)는 기존처럼 대상 아님
+   ============================================================ */
+(function(){
+  'use strict';
+  var START = Date.now(), alerted = {}, busy = false;
+  function isMember(){
+    var me = window.currentUser || {};
+    var r = me.__realRole || me.role;
+    return !!me.name && !(r === 'team_manager' || r === 'branch_manager' || r === 'system_admin' || r === 'db_manager');
+  }
+  function truthy(v){ return v === true || v === 'true'; }
+  async function check(){
+    if (busy || window.isExternalPortal || document.visibilityState !== 'visible' || !isMember()) return;
+    if (typeof sb === 'undefined' || !sb) return;
+    busy = true;
+    try {
+      var me = window.currentUser;
+      var since = new Date(Math.max(START - 60000, Date.now() - 30 * 60000)).toISOString();
+      var r = await sb.from('db_records')
+        .select('id,created_at,company,is_reassigned,a:raw->hasAdminAlert,u:raw->isUnreadAdminAlert,rr:raw->isReassigned')
+        .eq('member', me.name).gte('created_at', since).order('created_at', { ascending: false }).limit(50);
+      if (r.error) { console.warn('[배정 알림 안전장치] 조회 경고:', r.error.message); return; }
+      var known = {}; ((window.appState && window.appState.records) || []).forEach(function(d){ if (d) known[String(d.id)] = 1; });
+      var cutoff = Date.now() - 20000;   /* 실시간 알림이 먼저 처리할 20초 여유 */
+      var fresh = (r.data || []).filter(function(x){
+        var id = String(x.id);
+        if (known[id] || alerted[id]) return false;
+        var t = new Date(x.created_at).getTime();
+        if (!isNaN(t) && t > cutoff) return false;
+        return truthy(x.a) || truthy(x.u) || truthy(x.rr) || x.is_reassigned === true;
+      });
+      if (!fresh.length) return;
+      fresh.forEach(function(x){ alerted[String(x.id)] = 1; });
+      console.log('[배정 알림 안전장치] 실시간으로 못 받은 새 배정 DB', fresh.length + '건 — 알림 표시');
+      window._newDbAlertCount = (window._newDbAlertCount || 0) + fresh.length;
+      if (typeof updateNewDbAlertBadge === 'function') updateNewDbAlertBadge();
+      var nm = fresh.length === 1 ? ('[' + (fresh[0].company || '이름 없음') + ']') : (fresh.length + '건');
+      if (typeof showToast === 'function') showToast('📥 새 DB 배정! ' + nm, 'info');
+      if (typeof showSystemNotification === 'function') showSystemNotification('📥 새 DB 배정', fresh.length === 1 ? ((fresh[0].company || '') + ' 업체가 배정되었습니다.') : (fresh.length + '건이 배정되었습니다.'));
+      if (typeof loadDBRecords === 'function') {
+        await loadDBRecords();
+        try { if (typeof renderList === 'function') renderList(); } catch(e) {}
+        try { if (typeof renderMyAlerts === 'function') renderMyAlerts(); } catch(e) {}
+        try { if (typeof updateNewDBBadge === 'function') updateNewDBBadge(); } catch(e) {}
+        try { if (typeof updateMyReassignBadge === 'function') updateMyReassignBadge(); } catch(e) {}
+      }
+    } catch(e) { console.warn('[배정 알림 안전장치] 예외:', e && e.message); }
+    finally { busy = false; }
+  }
+  window.__assignAlertCheck = check;
+  setInterval(check, 60000);
+})();
+</script>
+<script>
+/* ============================================================
+   v35.4.02 [대장 결정 2026-12-09] 기타DB 부가설명 추천 목록 — SM이 팀 단위로 이름 숨기기/되살리기
+   - 숨기면 그 팀 팀장들 추천 목록에서만 빠짐 (DB·외부업체 링크·통계는 그대로, 아무것도 지우지 않음)
+   - SM은 자기 팀, BM·시스템관리자는 팀을 골라서 관리 / 서버 표 partner_hidden (팀별)
+   - 서버 준비 전에는 관리 버튼이 '서버 준비 중' 안내만 하고, 추천 목록은 지금처럼 전부 보임
+   ============================================================ */
+(function(){
+  'use strict';
+  var TEAMS = ['1팀','2팀','3팀','4팀'];
+  var cache = { team: null, at: 0, keys: {}, rows: [], ready: true };
+  window.__partnerHiddenKeys = window.__partnerHiddenKeys || {};
+  function esc(t){ var d = document.createElement('div'); d.textContent = String(t == null ? '' : t); return d.innerHTML; }
+  function me(){ return window.currentUser || {}; }
+  function realRole(){ var u = me(); return u.__realRole || u.role || ''; }
+  function isMgr(){ var r = realRole(); return r === 'team_manager' || r === 'branch_manager' || r === 'system_admin'; }
+  function isBoss(){ var r = realRole(); return r === 'branch_manager' || r === 'system_admin'; }
+  function myTeam(){ var t = me().team || ''; return TEAMS.indexOf(t) >= 0 ? t : ''; }
+  async function load(team, force){
+    team = team || myTeam();
+    if (!team || typeof sb === 'undefined' || !sb) { window.__partnerHiddenKeys = {}; return []; }
+    if (!force && cache.team === team && (Date.now() - cache.at) < 60000) return cache.rows;
+    try {
+      var r = await sb.from('partner_hidden').select('team,partner_key,label,hidden_by,hidden_at').eq('team', team);
+      if (r.error) { cache.ready = !/partner_hidden|does not exist|relation|schema cache/i.test(r.error.message || ''); cache.rows = []; }
+      else { cache.ready = true; cache.rows = r.data || []; }
+    } catch(e) { cache.rows = []; }
+    cache.team = team; cache.at = Date.now();
+    if (team === myTeam()) { var k = {}; cache.rows.forEach(function(x){ k[x.partner_key] = x; }); window.__partnerHiddenKeys = k; }
+    return cache.rows;
+  }
+  window.__loadPartnerHidden = load;
+
+  /* 부가설명 칸을 누를 때: 숨김 목록 미리 불러오고, 관리자면 [목록 관리] 버튼 붙이기 */
+  function isTarget(e){ return e && e.target && e.target.id === 'input-source-desc' && !window.isExternalPortal; }
+  document.addEventListener('focusin', function(e){
+    if (!isTarget(e)) return;
+    var input = e.target;
+    load(myTeam()).then(prune).catch(function(){});
+    if (!isMgr() || document.getElementById('pd-manage-btn')) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.id = 'pd-manage-btn';
+    b.textContent = '⚙ 추천 목록 관리';
+    b.title = '이 팀 추천 목록에서 안 쓰는 제휴처 이름 숨기기';
+    b.style.cssText = 'margin-top:6px;padding:4px 10px;font-size:12px;font-weight:700;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;cursor:pointer';
+    b.addEventListener('mousedown', function(ev){ ev.preventDefault(); });
+    b.addEventListener('click', function(ev){ ev.preventDefault(); openManager(); });
+    input.parentNode.appendChild(b);
+  }, true);
+
+  /* 이미 그려진 추천 목록에서 숨긴 이름 빼기 (불러오기가 늦게 끝난 경우) */
+  function prune(){
+    try {
+      var dl = document.getElementById('dl-source-desc'); if (!dl || typeof normalizePartnerKey !== 'function') return;
+      var hk = window.__partnerHiddenKeys || {};
+      Array.prototype.slice.call(dl.options).forEach(function(o){ if (hk[normalizePartnerKey(o.value)]) o.remove(); });
+    } catch(e) {}
+  }
+  function groups(){ try { return (typeof window.__partnerGroups === 'function') ? window.__partnerGroups() : []; } catch(e) { return []; } }
+
+  async function openManager(team){
+    team = team || myTeam() || '1팀';
+    var rows = await load(team, true);
+    var hidden = {}; rows.forEach(function(x){ hidden[x.partner_key] = x; });
+    var g = groups();
+    var inList = {}; g.forEach(function(x){ inList[x.key] = 1; });
+    rows.forEach(function(x){ if (!inList[x.partner_key]) g.push({ key: x.partner_key, label: x.label || x.partner_key, n: 0 }); });
+    g.sort(function(a, b){ var ha = hidden[a.key] ? 1 : 0, hb = hidden[b.key] ? 1 : 0; return ha - hb || b.n - a.n || String(a.label).localeCompare(String(b.label)); });
+    var el = document.getElementById('pd-manager');
+    if (!el) { el = document.createElement('div'); el.id = 'pd-manager'; document.body.appendChild(el); }
+    el.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px';
+    var teamSel = isBoss()
+      ? '<select id="pd-team" style="padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-weight:700">' + TEAMS.map(function(t){ return '<option' + (t === team ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>'
+      : '<b>' + esc(team) + '</b>';
+    var list = g.map(function(x){
+      var h = !!hidden[x.key];
+      return '<div style="display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px dashed #e2e8f0;' + (h ? 'opacity:.6' : '') + '">'
+        + '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;' + (h ? 'text-decoration:line-through' : '') + '">' + esc(x.label) + '</span>'
+        + '<span style="color:#94a3b8;font-size:12px;white-space:nowrap">' + (x.n ? x.n + '건' : '') + (h ? ' · 숨김' + (hidden[x.key].hidden_by ? '(' + esc(hidden[x.key].hidden_by) + ')' : '') : '') + '</span>'
+        + '<button type="button" class="pd-tg" data-label="' + esc(x.label) + '" data-hide="' + (h ? '0' : '1') + '" style="padding:4px 10px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer;border:1px solid ' + (h ? '#86efac;background:#f0fdf4;color:#15803d' : '#fecaca;background:#fef2f2;color:#b91c1c') + '">' + (h ? '↩ 다시 보이기' : '🗑 목록에서 빼기') + '</button></div>';
+    }).join('');
+    el.innerHTML = '<div style="width:100%;max-width:520px;max-height:86vh;display:flex;flex-direction:column;background:#fff;border-radius:16px;box-shadow:0 24px 60px rgba(15,23,42,.25)">'
+      + '<div style="padding:16px 18px 10px;border-bottom:1px solid #e2e8f0"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="font-size:16px;font-weight:900">⚙ 기타DB 부가설명 추천 목록 관리</div>'
+      + '<button type="button" id="pd-x" style="border:none;background:#f1f5f9;border-radius:10px;width:32px;height:32px;font-size:16px;cursor:pointer">✕</button></div>'
+      + '<div style="font-size:12px;color:#64748b;margin-top:6px;line-height:1.6">팀: ' + teamSel + ' · 빼면 이 팀 팀장들 <b>추천 목록에서만</b> 안 보입니다.<br>DB·외부업체 링크·통계는 그대로입니다 (아무것도 지우지 않음). 언제든 되살릴 수 있습니다.</div>'
+      + (cache.ready ? '' : '<div style="margin-top:8px;color:#b45309;font-weight:700;font-size:12px">⚠ 서버 준비 중입니다 (관리자 SQL 적용 필요) — 지금은 바꿀 수 없습니다.</div>') + '</div>'
+      + '<div style="padding:4px 18px 12px;overflow:auto;flex:1">' + (list || '<div style="padding:20px;text-align:center;color:#94a3b8">추천할 제휴처가 없습니다.</div>') + '</div></div>';
+    document.getElementById('pd-x').onclick = function(){ el.remove(); };
+    var ts = document.getElementById('pd-team'); if (ts) ts.onchange = function(){ openManager(ts.value); };
+    el.querySelectorAll('.pd-tg').forEach(function(btn){
+      btn.onclick = async function(){
+        if (!cache.ready) { alert('서버 준비가 아직 안 되었습니다. 관리자에게 문의해 주세요.'); return; }
+        btn.disabled = true;
+        var hide = btn.getAttribute('data-hide') === '1', label = btn.getAttribute('data-label');
+        try {
+          var r = await sb.rpc('set_partner_hidden', { p_label: label, p_team: team, p_hide: hide });
+          if (r.error) throw r.error;
+          await load(team, true);
+          if (team !== myTeam()) await load(myTeam(), true);
+          openManager(team);
+        } catch(e) { alert('바꾸지 못했습니다: ' + ((e && e.message) || e)); btn.disabled = false; }
+      };
+    });
+  }
+  window.__openPartnerManager = openManager;
 })();
 </script>
 </body>
