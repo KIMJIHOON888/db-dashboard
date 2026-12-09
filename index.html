@@ -23155,7 +23155,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드] 원본 하드코딩 문자열 무삭제 · JS로 최신 버전 반영 (v36 var VER 방식과 동일) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.03';
+  var VER35='v35.4.04';
   function setVer35(){
     try{
       document.title = 'DB Pro Master ' + VER35;
@@ -23172,7 +23172,7 @@ window.sendAudioUploadNotification = sendAudioUploadNotification;
 <!-- ===== [v35 버전 표기 오버라이드 보강 · v35.2.92] 사이드바 로고 + 헤더 배지 2곳 추가 커버 (원본·기존 오버라이드 무수정, 추가만) ===== -->
 <script>
 (function(){
-  var VER35='v35.4.03';
+  var VER35='v35.4.04';
   function setVer35Extra(){
     try{
       // (4) 좌측 사이드바 로고 옆 버전: .logo-area 안 버전 span만 교체
@@ -24624,15 +24624,18 @@ window.__awardCprRev = __awardCprRev;
 </script>
 <script>
 /* ============================================================
-   v35.4.02 [대장 결정 2026-12-09] 기타DB 부가설명 추천 목록 — SM이 팀 단위로 이름 숨기기/되살리기
+   v35.4.02 → v35.4.04 [대장 결정 2026-12-09] 기타DB 부가설명 추천 목록 — 팀 단위로 이름 빼기/되살리기
    - 숨기면 그 팀 팀장들 추천 목록에서만 빠짐 (DB·외부업체 링크·통계는 그대로, 아무것도 지우지 않음)
-   - SM은 자기 팀, BM·시스템관리자는 팀을 골라서 관리 / 서버 표 partner_hidden (팀별)
-   - 서버 준비 전에는 관리 버튼이 '서버 준비 중' 안내만 하고, 추천 목록은 지금처럼 전부 보임
+   - v35.4.04: 칸 아래 [⚙ 추천 목록 관리] 버튼 없앰 →
+       ① 부가설명 칸의 추천 목록(드롭다운)에서 이름 옆 🗑 로 바로 빼기 + [되돌리기] (SM·BM·시스템관리자만 🗑 보임)
+       ② 「외부DB 현황」 위쪽 [⚙ 추천 목록 관리] — 전체 보기·되살리기 (BM·시스템관리자는 팀 선택)
+   - SM은 자기 팀, BM·시스템관리자는 팀 작업실이면 그 팀 / 전체 화면이면 1~4팀 모두에 적용
    ============================================================ */
 (function(){
   'use strict';
   var TEAMS = ['1팀','2팀','3팀','4팀'];
   var cache = { team: null, at: 0, keys: {}, rows: [], ready: true };
+  var mine = { at: 0, sig: '' };
   window.__partnerHiddenKeys = window.__partnerHiddenKeys || {};
   function esc(t){ var d = document.createElement('div'); d.textContent = String(t == null ? '' : t); return d.innerHTML; }
   function me(){ return window.currentUser || {}; }
@@ -24640,9 +24643,11 @@ window.__awardCprRev = __awardCprRev;
   function isMgr(){ var r = realRole(); return r === 'team_manager' || r === 'branch_manager' || r === 'system_admin'; }
   function isBoss(){ var r = realRole(); return r === 'branch_manager' || r === 'system_admin'; }
   function myTeam(){ var t = me().team || ''; return TEAMS.indexOf(t) >= 0 ? t : ''; }
+  function nk(s){ try { return (typeof normalizePartnerKey === 'function') ? normalizePartnerKey(s) : String(s || '').replace(/\s+/g, '').toLowerCase(); } catch(e) { return ''; } }
+  /* 한 팀의 숨김 목록 (관리 창용) */
   async function load(team, force){
     team = team || myTeam();
-    if (!team || typeof sb === 'undefined' || !sb) { window.__partnerHiddenKeys = {}; return []; }
+    if (!team || typeof sb === 'undefined' || !sb) return [];
     if (!force && cache.team === team && (Date.now() - cache.at) < 60000) return cache.rows;
     try {
       var r = await sb.from('partner_hidden').select('team,partner_key,label,hidden_by,hidden_at').eq('team', team);
@@ -24650,38 +24655,129 @@ window.__awardCprRev = __awardCprRev;
       else { cache.ready = true; cache.rows = r.data || []; }
     } catch(e) { cache.rows = []; }
     cache.team = team; cache.at = Date.now();
-    if (team === myTeam()) { var k = {}; cache.rows.forEach(function(x){ k[x.partner_key] = x; }); window.__partnerHiddenKeys = k; }
     return cache.rows;
   }
   window.__loadPartnerHidden = load;
+  /* 내 화면 기준 숨김 이름: 팀이 있으면 그 팀 / 전체 화면 관리자는 1~4팀 모두에서 뺀 이름 */
+  async function refreshMine(force){
+    var t = myTeam(), sig = t || 'ALL';
+    if (!force && mine.sig === sig && (Date.now() - mine.at) < 60000) return window.__partnerHiddenKeys;
+    var k = {};
+    if (typeof sb !== 'undefined' && sb) {
+      if (t) { (await load(t, force)).forEach(function(x){ k[x.partner_key] = x; }); }
+      else if (isBoss()) {
+        try {
+          var r = await sb.from('partner_hidden').select('team,partner_key,label,hidden_by');
+          if (r.error) { cache.ready = !/partner_hidden|does not exist|relation|schema cache/i.test(r.error.message || ''); }
+          else {
+            cache.ready = true;
+            var by = {}; (r.data || []).forEach(function(x){ (by[x.partner_key] = by[x.partner_key] || { n: 0, row: x }).n++; });
+            Object.keys(by).forEach(function(key){ if (by[key].n >= TEAMS.length) k[key] = by[key].row; });
+          }
+        } catch(e) {}
+      }
+    }
+    window.__partnerHiddenKeys = k; mine.sig = sig; mine.at = Date.now();
+    return k;
+  }
+  window.__refreshPartnerHidden = refreshMine;
+  function targetTeams(){ var t = myTeam(); if (t) return isMgr() ? [t] : []; return isBoss() ? TEAMS.slice() : []; }
+  async function setHidden(label, hide){
+    var teams = targetTeams(); if (!teams.length) throw new Error('추천 목록 관리는 SM·BM·시스템관리자만 할 수 있습니다');
+    for (var i = 0; i < teams.length; i++) {
+      var r = await sb.rpc('set_partner_hidden', { p_label: label, p_team: teams[i], p_hide: !!hide });
+      if (r.error) throw r.error;
+    }
+    cache.at = 0; await refreshMine(true);
+  }
+  window.__setPartnerHidden = setHidden;
 
-  /* 부가설명 칸을 누를 때: 숨김 목록 미리 불러오고, 관리자면 [목록 관리] 버튼 붙이기 */
+  function groups(){ try { return (typeof window.__partnerGroups === 'function') ? window.__partnerGroups() : []; } catch(e) { return []; } }
   function isTarget(e){ return e && e.target && e.target.id === 'input-source-desc' && !window.isExternalPortal; }
+
+  /* ── ① 부가설명 추천 목록(드롭다운) — 브라우저 기본 목록 대신, 이름 옆 🗑 를 넣을 수 있는 목록 ── */
+  var pop = null, act = -1, items = [], curInput = null, undo = null, closeT = null;
+  function popEl(){
+    if (pop && document.body.contains(pop)) return pop;
+    pop = document.createElement('div'); pop.id = 'sd-pop';
+    pop.style.cssText = 'position:fixed;z-index:10060;background:#fff;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 14px 34px rgba(15,23,42,.18);overflow:hidden;display:none;font-size:13px';
+    pop.addEventListener('mousedown', function(ev){ ev.preventDefault(); });
+    document.body.appendChild(pop);
+    return pop;
+  }
+  function place(){
+    if (!pop || !curInput || pop.style.display === 'none') return;
+    var r = curInput.getBoundingClientRect();
+    var below = window.innerHeight - r.bottom, h = Math.min(280, Math.max(140, below - 12));
+    pop.style.left = Math.max(8, r.left) + 'px';
+    pop.style.width = Math.max(220, Math.min(r.width, window.innerWidth - 16)) + 'px';
+    if (below < 150 && r.top > below) { pop.style.top = ''; pop.style.bottom = (window.innerHeight - r.top + 4) + 'px'; pop.style.maxHeight = Math.min(280, r.top - 12) + 'px'; }
+    else { pop.style.bottom = ''; pop.style.top = (r.bottom + 4) + 'px'; pop.style.maxHeight = h + 'px'; }
+  }
+  function render(){
+    if (!curInput) return;
+    var el = popEl(), q = String(curInput.value || '').trim(), qk = nk(q), hk = window.__partnerHiddenKeys || {};
+    var all = groups();
+    var hiddenN = all.filter(function(x){ return hk[x.key]; }).length;
+    items = all.filter(function(x){ return !hk[x.key] && (!q || x.key.indexOf(qk) >= 0 || String(x.label).indexOf(q) >= 0); }).slice(0, 40);
+    if (act >= items.length) act = items.length - 1;
+    var canDel = isMgr() && cache.ready && targetTeams().length > 0;
+    var html = '<div style="max-height:inherit;overflow:auto">';
+    if (undo) html += '<div style="padding:8px 10px;background:#fff7ed;border-bottom:1px solid #fed7aa;font-size:12px;color:#9a3412;display:flex;gap:8px;align-items:center"><span style="flex:1">「' + esc(undo) + '」를 추천 목록에서 뺐습니다</span><button type="button" data-undo="1" style="border:1px solid #fdba74;background:#fff;border-radius:6px;padding:2px 8px;font-weight:800;cursor:pointer;color:#c2410c">되돌리기</button></div>';
+    if (!items.length) html += '<div style="padding:10px 12px;color:#94a3b8;font-size:12px">' + (q ? '맞는 제휴처가 없습니다 — 새 제휴처로 저장됩니다' : '추천할 제휴처가 없습니다') + '</div>';
+    items.forEach(function(x, i){
+      html += '<div class="sd-it" data-i="' + i + '" style="display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;border-bottom:1px solid #f1f5f9;' + (i === act ? 'background:#eff6ff' : '') + '">'
+        + '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;color:#0f172a">' + esc(x.label) + '</span>'
+        + '<span style="color:#94a3b8;font-size:11.5px;white-space:nowrap">' + x.n + '건</span>'
+        + (canDel ? '<button type="button" class="sd-del" data-i="' + i + '" title="이 팀 추천 목록에서 빼기 (DB는 그대로)" style="border:none;background:transparent;cursor:pointer;font-size:14px;padding:2px 4px;line-height:1">🗑</button>' : '')
+        + '</div>';
+    });
+    if (isMgr() && hiddenN) html += '<div style="padding:7px 10px;font-size:11.5px;color:#64748b;background:#f8fafc">숨긴 이름 ' + hiddenN + '개 · 되살리기는 「외부DB 현황」 [⚙ 추천 목록 관리]</div>';
+    html += '</div>';
+    el.innerHTML = html; el.style.display = 'block'; place();
+  }
+  function hide(){ if (pop) pop.style.display = 'none'; act = -1; }
+  function choose(i){
+    var x = items[i]; if (!x || !curInput) return;
+    curInput.value = x.label;
+    try { curInput.dispatchEvent(new Event('input', { bubbles: true })); curInput.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
+    hide();
+  }
+  document.addEventListener('click', async function(e){
+    if (!pop || pop.style.display === 'none' || !pop.contains(e.target)) return;
+    var u = e.target.closest('[data-undo]');
+    if (u) { var lb = undo; undo = null; try { await setHidden(lb, false); } catch(err) { alert('되돌리지 못했습니다: ' + ((err && err.message) || err)); } render(); return; }
+    var d = e.target.closest('.sd-del');
+    if (d) {
+      var x = items[Number(d.getAttribute('data-i'))]; if (!x) return;
+      d.disabled = true;
+      try { await setHidden(x.label, true); undo = x.label; } catch(err) { alert('빼지 못했습니다: ' + ((err && err.message) || err)); }
+      render(); return;
+    }
+    var it = e.target.closest('.sd-it'); if (it) choose(Number(it.getAttribute('data-i')));
+  });
   document.addEventListener('focusin', function(e){
     if (!isTarget(e)) return;
-    var input = e.target;
-    load(myTeam()).then(prune).catch(function(){});
-    if (!isMgr() || document.getElementById('pd-manage-btn')) return;
-    var b = document.createElement('button');
-    b.type = 'button'; b.id = 'pd-manage-btn';
-    b.textContent = '⚙ 추천 목록 관리';
-    b.title = '이 팀 추천 목록에서 안 쓰는 제휴처 이름 숨기기';
-    b.style.cssText = 'margin-top:6px;padding:4px 10px;font-size:12px;font-weight:700;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;cursor:pointer';
-    b.addEventListener('mousedown', function(ev){ ev.preventDefault(); });
-    b.addEventListener('click', function(ev){ ev.preventDefault(); openManager(); });
-    input.parentNode.appendChild(b);
-  }, true);
+    curInput = e.target; undo = null; act = -1;
+    if (closeT) { clearTimeout(closeT); closeT = null; }
+    try { curInput.removeAttribute('list'); } catch(_e) {}
+    render();
+    refreshMine().then(function(){ if (curInput === e.target && document.activeElement === curInput) render(); }).catch(function(){});
+  });
+  document.addEventListener('input', function(e){ if (!isTarget(e)) return; act = -1; render(); });
+  document.addEventListener('focusout', function(e){ if (!isTarget(e)) return; closeT = setTimeout(function(){ if (document.activeElement !== curInput) { hide(); undo = null; } }, 150); });
+  document.addEventListener('keydown', function(e){
+    if (!isTarget(e) || !pop || pop.style.display === 'none') return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); act = Math.min(items.length - 1, act + 1); render(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); act = Math.max(0, act - 1); render(); }
+    else if (e.key === 'Enter' && act >= 0) { e.preventDefault(); choose(act); }
+    else if (e.key === 'Escape') { hide(); }
+  });
+  window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
+  /* 3.97 기본 목록 연결이 다시 붙어도 두 목록이 겹치지 않게 */
+  document.addEventListener('focusin', function(e){ if (isTarget(e)) try { e.target.removeAttribute('list'); } catch(_e) {} });
 
-  /* 이미 그려진 추천 목록에서 숨긴 이름 빼기 (불러오기가 늦게 끝난 경우) */
-  function prune(){
-    try {
-      var dl = document.getElementById('dl-source-desc'); if (!dl || typeof normalizePartnerKey !== 'function') return;
-      var hk = window.__partnerHiddenKeys || {};
-      Array.prototype.slice.call(dl.options).forEach(function(o){ if (hk[normalizePartnerKey(o.value)]) o.remove(); });
-    } catch(e) {}
-  }
-  function groups(){ try { return (typeof window.__partnerGroups === 'function') ? window.__partnerGroups() : []; } catch(e) { return []; } }
-
+  /* ── ② 관리 창 (전체 보기·되살리기) — 「외부DB 현황」 위쪽 버튼으로 엶 ── */
   async function openManager(team){
     team = team || myTeam() || '1팀';
     var rows = await load(team, true);
@@ -24720,13 +24816,38 @@ window.__awardCprRev = __awardCprRev;
           var r = await sb.rpc('set_partner_hidden', { p_label: label, p_team: team, p_hide: hide });
           if (r.error) throw r.error;
           await load(team, true);
-          if (team !== myTeam()) await load(myTeam(), true);
+          await refreshMine(true);
           openManager(team);
         } catch(e) { alert('바꾸지 못했습니다: ' + ((e && e.message) || e)); btn.disabled = false; }
       };
     });
   }
   window.__openPartnerManager = openManager;
+  function extBtn(){
+    try {
+      var ys = document.getElementById('ext-filter-year'); if (!ys) return;
+      var b = document.getElementById('pd-ext-btn');
+      if (!isMgr()) { if (b) b.remove(); return; }
+      if (b) return;
+      b = document.createElement('button'); b.type = 'button'; b.id = 'pd-ext-btn';
+      b.textContent = '⚙ 추천 목록 관리';
+      b.title = '기타DB 부가설명 추천 목록에서 뺀 이름 보기·되살리기';
+      b.style.cssText = 'padding:8px 12px;border-radius:6px;font-weight:800;font-size:13px;border:1px solid #93c5fd;background:#fff;color:#1d4ed8;cursor:pointer;white-space:nowrap';
+      b.addEventListener('click', function(){ openManager(); });
+      ys.parentNode.insertBefore(b, ys);
+    } catch(e) {}
+  }
+  window.__partnerExtBtn = extBtn;
+  function wrapExt(){
+    if (typeof window.renderExternalDB !== 'function') return false;
+    if (window.renderExternalDB.__pd) return true;
+    var _r = window.renderExternalDB;
+    var w = function(){ var r = _r.apply(this, arguments); extBtn(); return r; };
+    w.__pd = true;
+    for (var k in _r) { try { if (!(k in w)) w[k] = _r[k]; } catch(_e) {} }
+    window.renderExternalDB = w; return true;
+  }
+  (function tryWrap(n){ if (!wrapExt() && n < 20) setTimeout(function(){ tryWrap(n + 1); }, 500); })(0);
 })();
 </script>
 </body>
